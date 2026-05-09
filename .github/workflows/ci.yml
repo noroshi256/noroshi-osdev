@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: ["main"]
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true   # opt-in Node 24 antes de virar padrão em Jun/2026
+
 jobs:
   # ── Job 1: Build ────────────────────────────────────────────────────
   # Compila o OS e salva os.img como artefato para os outros jobs usarem.
