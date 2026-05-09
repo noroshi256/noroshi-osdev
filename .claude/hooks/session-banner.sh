@@ -19,9 +19,9 @@ fi
 # Estado do build
 if [[ -f "$PROJECT/os.img" ]]; then
   size=$(du -h "$PROJECT/os.img" | cut -f1)
-  age=$(find "$PROJECT/os.img" -newer "$PROJECT/kernel.c" 2>/dev/null | wc -l)
-  if [[ "$age" -gt 0 ]]; then
-    echo "Build: os.img ($size) — possivelmente desatualizado"
+  stale=$(find "$PROJECT" \( -name "*.c" -o -name "*.asm" -o -name "*.ld" \) -newer "$PROJECT/os.img" 2>/dev/null | wc -l)
+  if [[ "$stale" -gt 0 ]]; then
+    echo "Build: os.img ($size) — possivelmente desatualizado ($stale fonte(s) modificada(s))"
   else
     echo "Build: os.img ($size) — OK"
   fi

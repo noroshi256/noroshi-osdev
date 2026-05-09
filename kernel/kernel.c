@@ -9,9 +9,15 @@
 
 #include "vga.h"
 #include "io.h"
+#include "gdt.h"
 #include "idt.h"
 #include "pmm.h"
 #include "paging.h"
+
+/* Declarações de símbolos definidos em arquivos .asm —
+ * o linker resolve os endereços na hora do link */
+extern void shell_main(void);
+extern void jump_to_ring3(unsigned int entry, unsigned int stack);
 
 /* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 1 — VGA
@@ -156,9 +162,23 @@ void isr_keyboard_handler(void) {
     pic_eoi();
 }
 
-/* syscall_dispatch — stub provisório (Etapa 8: implementação completa) */
+/* syscall_dispatch — despachante de syscalls (chamado pelo isr_syscall_stub)
+ *
+ * Convenção:  eax = número do syscall,  ebx = arg1
+ * Chamado de ring0 após "int 0x80" vir de ring3.
+ */
 void syscall_dispatch(unsigned int num, unsigned int arg1) {
-    (void)num; (void)arg1;
+    if (num == 1) {
+        /* sys_write: imprime string no VGA com cor branca
+         * arg1 = ponteiro para string terminada em '\0'
+         * O kernel pode ler o endereço porque ring0 acessa todas as páginas */
+        vga_print((const char*)arg1, make_color(COLOR_WHITE, COLOR_BLACK));
+    } else if (num == 2) {
+        /* sys_exit: ring3 encerrou — volta ao modo kernel e para
+         * Num OS real: retornaria ao scheduler; aqui fazemos halt */
+        vga_print_ln("\n[KERNEL] ring3 encerrou. Sistema parado.", make_color(COLOR_CYAN, COLOR_BLACK));
+        for (;;) __asm__ volatile ("hlt");
+    }
 }
 
 
@@ -173,6 +193,10 @@ void kernel_main(void) {
     vga_print_ln("   NoroshiOS v0.4 - Kernel    ", make_color(COLOR_WHITE, COLOR_BLACK));
     vga_print_ln("==============================", make_color(COLOR_CYAN,  COLOR_BLACK));
     vga_putchar('\n', 0);
+
+    /* ── GDT ── */
+    gdt_init();
+    vga_print_ln("[GDT] OK  (ring3 + TSS carregados)", make_color(COLOR_GREEN, COLOR_BLACK));
 
     /* ── IDT ── */
     idt_init();
@@ -236,10 +260,20 @@ void kernel_main(void) {
     pmm_free_page(pg);
     vga_putchar('\n', 0);
 
-    vga_print_ln("Teclado pronto. Digite:", make_color(COLOR_GRAY, COLOR_BLACK));
-    vga_print   ("> ", make_color(COLOR_CYAN, COLOR_BLACK));
+    /* ── Ring 3 ── */
+    vga_print_ln("[R3]  Alocando stack de usuario...", make_color(COLOR_CYAN, COLOR_BLACK));
 
-    for (;;) {
-        __asm__ volatile ("hlt");
-    }
+    /* Aloca 1 página (4096 bytes) do PMM para a stack de ring3.
+     * Stack x86 cresce para baixo: passamos o TOPO da página (+4096). */
+    unsigned int ustack_top = (unsigned int)pmm_alloc_page() + 4096;
+
+    vga_print    ("[R3]  Saltando para ring3: entry=", make_color(COLOR_CYAN, COLOR_BLACK));
+    vga_print_hex((unsigned int)shell_main,            make_color(COLOR_WHITE, COLOR_BLACK));
+    vga_print    ("  stack=",                          make_color(COLOR_CYAN, COLOR_BLACK));
+    vga_print_hex(ustack_top,                          make_color(COLOR_WHITE, COLOR_BLACK));
+    vga_putchar('\n', 0);
+
+    /* A partir daqui o kernel entrega o controle para ring3.
+     * jump_to_ring3 não retorna — usa IRET para mudar CPL 0 → 3. */
+    jump_to_ring3((unsigned int)shell_main, ustack_top);
 }

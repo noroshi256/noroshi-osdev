@@ -32,6 +32,7 @@ global jump_to_ring3
 ; O kernel "entregou" o controle para o ring 3.
 
 jump_to_ring3:
+    cli                       ; garante atomicidade do frame — iret reativa IF via EFLAGS
     mov eax, [esp + 4]    ; entry_point — onde o código ring3 vai começar
     mov ecx, [esp + 8]    ; user_stack  — topo da stack ring3
 
@@ -50,8 +51,9 @@ jump_to_ring3:
     push ecx              ; ESP3 — stack pointer ring3
     pushf                 ; EFLAGS atual
     pop ebx
+    and ebx, 0xFFFFCFFF   ; zera IOPL (bits 12-13) — ring3 não herda acesso a portas I/O
     or ebx, 0x200         ; seta IF (Interrupt Flag = habilita interrupts em ring3)
-    push ebx              ; EFLAGS com IF=1
+    push ebx              ; EFLAGS com IF=1, IOPL=0
     push RING3_CODE       ; CS3  — segmento de código ring3
     push eax              ; EIP  — entry point
 
@@ -59,3 +61,4 @@ jump_to_ring3:
     ; troca para a stack ring3 (ESP3:SS3), e pula para EIP.
     ; A partir daqui, CPL=3 — somos ring3.
     iret
+    ud2                   ; nunca deve executar — causa #UD imediatamente se chegar aqui

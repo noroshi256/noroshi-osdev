@@ -21,6 +21,7 @@
  */
 #define PAGE_PRESENT  (1u << 0)
 #define PAGE_WRITE    (1u << 1)
+#define PAGE_USER     (1u << 2)   /* U/S=1: ring3 pode acessar esta página */
 
 #include "pmm.h"
 
@@ -70,11 +71,12 @@ void paging_init(void) {
 
         for (int p = 0; p < 1024; p++) {
             unsigned int phys = ((unsigned int)(t * 1024 + p)) * 4096;
-            pt[p] = phys | PAGE_PRESENT | PAGE_WRITE;
+            pt[p] = phys | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
         }
 
-        /* Registra a PT no PD: endereço da PT + flags */
-        page_directory[t] = (unsigned int)pt | PAGE_PRESENT | PAGE_WRITE;
+        /* Registra a PT no PD — PDE também precisa de PAGE_USER:
+         * a CPU verifica U/S em AMBOS (PDE e PTE) para permitir acesso ring3 */
+        page_directory[t] = (unsigned int)pt | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     }
 
     /* 3. Carrega CR3 com o endereço físico do Page Directory

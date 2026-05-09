@@ -1,0 +1,102 @@
+name: NoroshiOS CI
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]          # dispara o job de release quando você fizer: git tag v0.8
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  # ── Job 1: Build ────────────────────────────────────────────────────
+  # Compila o OS e salva os.img como artefato para os outros jobs usarem.
+  # Se o make falhar, os jobs dependentes nem chegam a rodar.
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y nasm gcc-multilib binutils
+
+      - name: Compilar
+        run: make clean && make
+
+      - name: Verificar imagem gerada
+        run: ls -lh os.img
+
+      - name: Salvar os.img como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-img
+          path: os.img
+          retention-days: 7
+
+  # ── Job 2: Boot Test ────────────────────────────────────────────────
+  # Baixa os.img do job anterior e sobe o QEMU em modo headless.
+  # Lógica de sucesso/falha via exit code:
+  #   timeout 5 → exit 124  = rodou 5s sem crash   → OK
+  #   -no-reboot → exit 1   = triple fault / reset  → FALHOU
+  boot-test:
+    name: Boot Test (QEMU)
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Instalar QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y qemu-system-x86
+
+      - name: Baixar os.img
+        uses: actions/download-artifact@v4
+        with:
+          name: os-img
+
+      - name: Rodar no QEMU (headless, 5s)
+        run: |
+          timeout 5 qemu-system-i386 \
+            -drive format=raw,file=os.img \
+            -display none \
+            -no-reboot
+          EXIT=$?
+          if [ $EXIT -eq 124 ]; then
+            echo "Boot OK: QEMU rodou 5s sem triple fault"
+            exit 0
+          else
+            echo "FALHOU: QEMU encerrou com código $EXIT (triple fault ou crash)"
+            exit 1
+          fi
+
+  # ── Job 3: Release ──────────────────────────────────────────────────
+  # Só roda quando você fizer: git tag v0.X && git push --tags
+  # Cria uma GitHub Release e anexa os.img como binário para download.
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    needs: [build, boot-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write     # necessário para criar releases
+
+    steps:
+      - name: Baixar os.img
+        uses: actions/download-artifact@v4
+        with:
+          name: os-img
+
+      - name: Criar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: os.img
+          generate_release_notes: true
+          body: |
+            ## NoroshiOS ${{ github.ref_name }}
+
+            Imagem de disco raw — rode com:
+            ```bash
+            qemu-system-i386 -drive format=raw,file=os.img
+            ```
