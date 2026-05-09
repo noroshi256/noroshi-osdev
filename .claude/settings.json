@@ -1,5 +1,36 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(make*)",
+      "Bash(qemu-system-i386*)",
+      "Bash(nasm*)",
+      "Bash(objdump*)",
+      "Bash(xxd*)",
+      "Bash(gdb*)",
+      "Bash(git status*)",
+      "Bash(git log*)",
+      "Bash(git diff*)",
+      "Bash(git add*)",
+      "Bash(git commit*)",
+      "Bash(git push*)",
+      "Bash(ls*)",
+      "Bash(find*)",
+      "Bash(grep*)",
+      "Bash(wc*)",
+      "Bash(du*)"
+    ]
+  },
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/noroshi/Projetos/noroshi-osdev/.claude/hooks/session-banner.sh"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",
