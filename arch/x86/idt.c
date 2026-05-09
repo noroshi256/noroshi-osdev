@@ -59,26 +59,7 @@ extern void isr_timer_stub(void);
 extern void isr_keyboard_stub(void);
 extern void isr_syscall_stub(void);
 
-/* ── Port I/O ────────────────────────────────────────────────────────
- *
- * O x86 tem um espaço de endereços separado para I/O (não é memória).
- * Acessamos via instruções especiais: IN (lê) e OUT (escreve).
- * O PIC, teclado e outros dispositivos vivem nesse espaço.
- *
- * outb(port, value) → escreve 1 byte na porta
- * inb(port)         → lê 1 byte da porta
- *
- * "Nd" na constraint = porta como constante ou registro DX.
- */
-static inline void outb(unsigned short port, unsigned char val) {
-    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
-}
-
-static inline unsigned char inb(unsigned short port) {
-    unsigned char ret;
-    __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
+#include "io.h"
 
 /* ── PIC 8259A — remapeamento ────────────────────────────────────────
  *

@@ -22,8 +22,7 @@
 #define PAGE_PRESENT  (1u << 0)
 #define PAGE_WRITE    (1u << 1)
 
-/* pmm_alloc_page declarado em pmm.c */
-extern void* pmm_alloc_page(void);
+#include "pmm.h"
 
 /* Zera 4096 bytes (uma página) — sem memset, sem libc */
 static void zero_page(void* addr) {

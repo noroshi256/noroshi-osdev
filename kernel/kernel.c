@@ -7,6 +7,12 @@
  * Etapa 5: PMM — gerenciamento de memória física (bitmap allocator)
  */
 
+#include "vga.h"
+#include "io.h"
+#include "idt.h"
+#include "pmm.h"
+#include "paging.h"
+
 /* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 1 — VGA
  *
@@ -17,18 +23,6 @@
 #define VGA_ADDRESS 0xB8000
 #define VGA_COLS    80
 #define VGA_ROWS    25
-
-#define COLOR_BLACK   0
-#define COLOR_BLUE    1
-#define COLOR_GREEN   2
-#define COLOR_CYAN    3
-#define COLOR_RED     4
-#define COLOR_MAGENTA 5
-#define COLOR_BROWN   6
-#define COLOR_GRAY    7
-#define COLOR_WHITE   15
-
-#define make_color(fg, bg) ((bg << 4) | fg)
 
 static volatile unsigned short* vga = (unsigned short*)VGA_ADDRESS;
 
@@ -117,25 +111,6 @@ void vga_print_hex(unsigned int n, unsigned char color) {
 
 
 /* ═══════════════════════════════════════════════════════════════════
- * SEÇÃO 2 — PORT I/O
- * ═══════════════════════════════════════════════════════════════════ */
-
-static inline void outb(unsigned short port, unsigned char val) {
-    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
-}
-
-static inline unsigned char inb(unsigned short port) {
-    unsigned char ret;
-    __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
-
-static inline void pic_eoi(void) {
-    outb(0x20, 0x20);
-}
-
-
-/* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 3 — HANDLERS DE INTERRUPÇÃO (Etapa 4)
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -181,19 +156,15 @@ void isr_keyboard_handler(void) {
     pic_eoi();
 }
 
+/* syscall_dispatch — stub provisório (Etapa 8: implementação completa) */
+void syscall_dispatch(unsigned int num, unsigned int arg1) {
+    (void)num; (void)arg1;
+}
+
 
 /* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 4 — KERNEL MAIN
  * ═══════════════════════════════════════════════════════════════════ */
-
-extern void  idt_init(void);
-extern void  pmm_init(void);
-extern void* pmm_alloc_page(void);
-extern void  pmm_free_page(void* addr);
-extern int   pmm_free_count(void);
-extern void  paging_init(void);
-extern unsigned int paging_pd_addr(void);
-extern unsigned int paging_get_cr3(void);
 
 void kernel_main(void) {
     vga_clear();
