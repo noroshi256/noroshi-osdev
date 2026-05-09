@@ -1,0 +1,12 @@
+# Artefatos de build
+*.bin
+*.o
+*.img
+
+# compile_commands.json (gerado pelo bear/clangd)
+compile_commands.json
+
+# Editor swap files
+*.swp
+*.kate-swp
+*~

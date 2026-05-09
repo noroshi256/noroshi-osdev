@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/noroshi/Projetos/noroshi-osdev/.claude/hooks/block-dangerous-rm.sh"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/home/noroshi/Projetos/noroshi-osdev/.claude/hooks/auto-make.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
