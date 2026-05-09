@@ -14,8 +14,6 @@
 #include "pmm.h"
 #include "paging.h"
 
-/* Declarações de símbolos definidos em arquivos .asm —
- * o linker resolve os endereços na hora do link */
 extern void shell_main(void);
 extern void jump_to_ring3(unsigned int entry, unsigned int stack);
 
@@ -169,9 +167,6 @@ void isr_keyboard_handler(void) {
  */
 void syscall_dispatch(unsigned int num, unsigned int arg1) {
     if (num == 1) {
-        /* sys_write: imprime string no VGA com cor branca
-         * arg1 = ponteiro para string terminada em '\0'
-         * O kernel pode ler o endereço porque ring0 acessa todas as páginas */
         vga_print((const char*)arg1, make_color(COLOR_WHITE, COLOR_BLACK));
     } else if (num == 2) {
         /* sys_exit: ring3 encerrou — volta ao modo kernel e para
