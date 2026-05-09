@@ -58,14 +58,19 @@ jobs:
 
       - name: Rodar no QEMU (headless, 5s)
         run: |
+          # set -e faz o bash abortar em qualquer saída não-zero.
+          # timeout retorna 124 quando mata o processo por tempo esgotado —
+          # isso É sucesso aqui, mas set -e não sabe disso.
+          # Desabilitamos temporariamente para capturar o exit code manualmente.
+          set +e
           timeout 5 qemu-system-i386 \
             -drive format=raw,file=os.img \
             -display none \
             -no-reboot
           EXIT=$?
+          set -e
           if [ $EXIT -eq 124 ]; then
             echo "Boot OK: QEMU rodou 5s sem triple fault"
-            exit 0
           else
             echo "FALHOU: QEMU encerrou com código $EXIT (triple fault ou crash)"
             exit 1
