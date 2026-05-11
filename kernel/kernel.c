@@ -14,6 +14,7 @@
 #include "pmm.h"
 #include "paging.h"
 #include "sched.h"
+#include "vfs.h"
 
 extern void shell_main(void);
 extern void idle_task(void);
@@ -238,9 +239,40 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
         sched_request_yield();
         return 0;
     } else if (num == 5) {
-        /* sys_sleep(ticks): dorme N ticks do timer (~18 ticks/s no PIT padrão).
-         * arg1 = número de ticks. Retorna quando a task for acordada. */
+        /* sys_sleep(ticks): dorme N ticks (~18 ticks/s no PIT padrão). */
         sched_sleep(arg1);
+        return 0;
+    } else if (num == 6) {
+        /* sys_open(name): abre arquivo por nome. Retorna fd ou -1. */
+        return vfs_open((const char *)arg1);
+    } else if (num == 7) {
+        /* sys_create(name): cria arquivo (ou reabre se já existe). Retorna fd ou -1. */
+        return vfs_create((const char *)arg1);
+    } else if (num == 8) {
+        /* sys_fwrite(fd, data): escreve string null-terminated no arquivo. */
+        return vfs_write((int)arg1, (const char *)arg2);
+    } else if (num == 9) {
+        /* sys_fread(fd, buf): lê conteúdo do arquivo em buf. Retorna bytes lidos. */
+        return vfs_read((int)arg1, (char *)arg2, MAX_FILESIZE);
+    } else if (num == 10) {
+        /* sys_list: lista todos os arquivos com nome e tamanho no VGA. */
+        unsigned char col = make_color(COLOR_CYAN, COLOR_BLACK);
+        int found = 0;
+        for (int i = 0; i < MAX_FILES; i++) {
+            ramdisk_entry_t *e = vfs_get(i);
+            if (e && e->used) {
+                vga_print("  [", col);
+                vga_print_dec(i, col);
+                vga_print("] ", col);
+                vga_print(e->name, make_color(COLOR_WHITE, COLOR_BLACK));
+                vga_print("  (", col);
+                vga_print_dec(e->size, col);
+                vga_print_ln(" bytes)", col);
+                found = 1;
+            }
+        }
+        if (!found)
+            vga_print_ln("  (ramdisk vazio)", make_color(COLOR_GRAY, COLOR_BLACK));
         return 0;
     }
     return -1;
@@ -323,6 +355,11 @@ void kernel_main(void) {
         vga_print_ln("  ERRO!", make_color(COLOR_RED, COLOR_BLACK));
 
     pmm_free_page(pg);
+    vga_putchar('\n', 0);
+
+    /* ── VFS / Ramdisk (etapa 12) ── */
+    vfs_init();
+    vga_print_ln("[VFS]  Ramdisk inicializado (8 slots x 512 bytes)", make_color(COLOR_GREEN, COLOR_BLACK));
     vga_putchar('\n', 0);
 
     /* ── Scheduler + Ring 3 (etapa 10: multitasking) ── */

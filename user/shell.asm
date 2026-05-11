@@ -24,16 +24,30 @@ msg_prompt   db 10, "[noroshi]$ ", 0
 msg_newline  db 10, 0
 msg_unknown  db "  comando desconhecido: ", 0
 msg_help     db "  Comandos disponíveis:", 10,
-             db "    help     - esta mensagem", 10,
-             db "    version  - versao do sistema", 10,
-             db "    yield    - cede a CPU para a proxima task", 10, 0
+             db "    help       - esta mensagem", 10,
+             db "    version    - versao do sistema", 10,
+             db "    yield      - cede a CPU para a proxima task", 10,
+             db "    ls         - lista arquivos do ramdisk", 10,
+             db "    cat <arq>  - exibe conteudo de um arquivo", 10,
+             db "    vfs-demo   - demonstracao do ramdisk", 10, 0
 msg_yielded  db "  [yield] CPU cedida e recuperada.", 10, 0
+
+; VFS
+demo_fname   db "hello.txt", 0
+demo_content db "Ola, NoroshiOS! Arquivo em ramdisk.", 10, 0
+msg_created  db "  [vfs] arquivo criado: hello.txt", 10, 0
+msg_reading  db "  [vfs] lendo hello.txt:", 10, "  > ", 0
+msg_notfound db "  erro: arquivo nao encontrado", 10, 0
+msg_ls_hdr   db "  Arquivos no ramdisk:", 10, 0
 msg_version  db "  NoroshiOS v0.5 — ring3 + syscalls + shell interativo", 10, 0
 
 ; Strings de comparação (terminadas em null)
 cmd_help     db "help", 0
 cmd_version  db "version", 0
 cmd_yield    db "yield", 0
+cmd_ls       db "ls", 0
+cmd_cat      db "cat ", 0      ; prefixo com espaço — comparado via str_starts_with
+cmd_vfsdemo  db "vfs-demo", 0
 
 msg_idle     db "[idle] tick", 10, 0
 
@@ -44,6 +58,8 @@ msg_idle     db "[idle] tick", 10, 0
 section .bss
 
 input_buf resb 128    ; buffer para a linha digitada pelo usuário
+read_buf  resb 512    ; buffer de leitura para sys_fread / cat
+demo_fd   resd 1      ; fd temporário para vfs-demo
 
 ; ── Código ───────────────────────────────────────────────────────────
 section .text
@@ -55,13 +71,33 @@ str_eq:
 .next:
     mov al, [esi]
     cmp al, [edi]
-    jne .done        ; chars diferentes → ZF=0 (não igual)
+    jne .done
     test al, al
-    jz  .done        ; ambos chegaram ao '\0' → ZF=1 (igual)
+    jz  .done
     inc esi
     inc edi
     jmp .next
 .done:
+    ret
+
+; str_starts_with — verifica se [esi] começa com prefixo [edi]
+; Retorna: ZF=1 se sim, ZF=0 se não
+; Quando [edi] chega ao '\0', consumimos o prefixo inteiro → match.
+str_starts_with:
+.next:
+    mov al, [edi]
+    test al, al
+    jz  .match         ; fim do prefixo → ZF=1 (match)
+    cmp al, [esi]
+    jne .no_match
+    inc esi
+    inc edi
+    jmp .next
+.match:
+    cmp al, al         ; al=0, 0==0 → ZF=1
+    ret
+.no_match:
+    cmp al, 0xFF       ; 0 != 0xFF → ZF=0
     ret
 
 ; ─────────────────────────────────────────────────────────────────────
@@ -139,6 +175,92 @@ shell_main:
     ; Quando chegarmos aqui, esta task recuperou a CPU novamente.
     mov eax, 1
     mov ebx, msg_yielded
+    int 0x80
+    jmp .prompt
+
+.check_ls:
+    mov esi, input_buf
+    mov edi, cmd_ls
+    call str_eq
+    jne .check_cat
+
+    ; sys_list (10): kernel imprime todos os arquivos do ramdisk
+    mov eax, 1
+    mov ebx, msg_ls_hdr
+    int 0x80
+    mov eax, 10
+    int 0x80
+    jmp .prompt
+
+.check_cat:
+    ; "cat <arquivo>" — usa str_starts_with para detectar o prefixo "cat "
+    mov esi, input_buf
+    mov edi, cmd_cat
+    call str_starts_with
+    jne .check_vfsdemo
+
+    ; Após "cat " (4 bytes), ESI aponta para o nome do arquivo
+    ; sys_open(6): EBX = nome → fd em EAX
+    mov eax, 6
+    mov ebx, esi          ; ESI ficou no char após "cat " dentro de str_starts_with
+    int 0x80
+
+    cmp eax, 0
+    jl  .cat_notfound
+
+    ; sys_fread(9): EBX=fd, ECX=buf → conteúdo em read_buf
+    mov ebx, eax
+    mov eax, 9
+    mov ecx, read_buf
+    int 0x80
+
+    ; Imprime o conteúdo lido
+    mov eax, 1
+    mov ebx, read_buf
+    int 0x80
+    jmp .prompt
+
+.cat_notfound:
+    mov eax, 1
+    mov ebx, msg_notfound
+    int 0x80
+    jmp .prompt
+
+.check_vfsdemo:
+    mov esi, input_buf
+    mov edi, cmd_vfsdemo
+    call str_eq
+    jne .unknown
+
+    ; Demonstração do VFS:
+    ; 1. Cria "hello.txt"
+    mov eax, 7
+    mov ebx, demo_fname
+    int 0x80
+    mov [demo_fd], eax
+
+    mov eax, 1
+    mov ebx, msg_created
+    int 0x80
+
+    ; 2. Escreve conteúdo nele
+    mov eax, 8
+    mov ebx, [demo_fd]
+    mov ecx, demo_content
+    int 0x80
+
+    ; 3. Lê de volta e imprime
+    mov eax, 1
+    mov ebx, msg_reading
+    int 0x80
+
+    mov eax, 9
+    mov ebx, [demo_fd]
+    mov ecx, read_buf
+    int 0x80
+
+    mov eax, 1
+    mov ebx, read_buf
     int 0x80
     jmp .prompt
 
