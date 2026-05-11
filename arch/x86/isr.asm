@@ -24,19 +24,38 @@
 [extern isr_timer_handler]
 [extern isr_keyboard_handler]
 [extern syscall_dispatch]
+[extern sched_tick]
+[extern yield_pending]
 
 global isr_timer_stub
 global isr_keyboard_stub
 global isr_syscall_stub
 
 ; ── Timer (IRQ0 → INT 0x20) ──────────────────────────────────────────
-; Chamado ~18 vezes por segundo (frequência padrão do PIT — Programmable
-; Interval Timer). Mais tarde podemos reprogramar para 100Hz ou 1000Hz.
+; Chamado ~18 vezes por segundo (PIT padrão). A cada tick fazemos o
+; context switch: salva contexto da task atual, carrega da próxima.
+;
+; Fluxo detalhado:
+;   1. PUSHA              — salva todos os registradores na kernel stack atual
+;   2. call isr_timer_handler — incrementa timer_ticks + envia EOI ao PIC
+;   3. push esp           — passa o ESP atual (= topo do frame PUSHA) para sched_tick
+;   4. call sched_tick    — salva ESP da task atual, escolhe próxima, retorna novo ESP
+;   5. add esp, 4         — limpa o argumento pushado
+;   6. mov esp, eax       — troca para a kernel stack da próxima task
+;   7. POPA + IRET        — restaura registradores e salta para ring3 da próxima task
+;
+; Por que EOI antes do sched_tick?
+;   O EOI libera o PIC para novos IRQs. Se fizéssemos depois do switch,
+;   o PIC ficaria bloqueado enquanto restauramos o contexto — perdemos ticks.
 isr_timer_stub:
-    pusha                        ; salva EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI
-    call isr_timer_handler       ; chama handler em C (sem argumentos)
-    popa                         ; restaura registradores
-    iret                         ; retorna: desempilha EIP + CS + EFLAGS
+    pusha
+    call isr_timer_handler       ; envia EOI + incrementa timer_ticks
+    push esp                     ; arg para sched_tick: ESP atual (frame PUSHA)
+    call sched_tick              ; retorna novo kernel_esp em EAX
+    add esp, 4                   ; limpa argumento
+    mov esp, eax                 ; comuta para kernel stack da próxima task
+    popa
+    iret
 
 ; ── Teclado (IRQ1 → INT 0x21) ────────────────────────────────────────
 isr_keyboard_stub:
@@ -47,32 +66,51 @@ isr_keyboard_stub:
 
 ; ── Syscall (INT 0x80) ───────────────────────────────────────────────
 ; Chamado de ring3 via "int 0x80".
-; Convenção: EAX = número do syscall, EBX = primeiro argumento.
+; Convenção: EAX=num, EBX=arg1, ECX=arg2.
 ;
 ; A CPU já trocou para a stack do kernel (via TSS.esp0) e empilhou:
 ;   SS3, ESP3, EFLAGS, CS3, EIP3  (frame de retorno para ring3)
 ;
-; Depois de PUSHA, layout da stack (ESP=0 no topo):
-;   ESP+0:  EDI          ← PUSHA push order: EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI
-;   ESP+4:  ESI
-;   ESP+8:  EBP
-;   ESP+12: ESP (orig)
-;   ESP+16: EBX          ← arg1
-;   ESP+20: EDX
-;   ESP+24: ECX
-;   ESP+28: EAX          ← syscall number
-;   ESP+32: EIP3 (frame de IRET começa aqui)
-;   ...
+; Depois de PUSHA, layout da stack (ESP = P):
+;   P+ 0: EDI
+;   P+ 4: ESI
+;   P+ 8: EBP
+;   P+12: ESP_orig
+;   P+16: EBX  ← arg1
+;   P+20: EDX
+;   P+24: ECX  ← arg2
+;   P+28: EAX  ← num
+;   P+32: iret frame (EIP3, CS3, EFLAGS3, ESP3, SS3)
 ;
-; Para chamar syscall_dispatch(num, arg1) em cdecl (args pushed right-to-left):
-;   push arg1  → push [ESP+16]  (EBX)
-;   push num   → push [ESP+32]  (EAX — ESP mudou +4 após push anterior)
+; Chamamos syscall_dispatch(num, arg1, arg2) em cdecl (right-to-left):
+;   1) push [P+24] = ECX (arg2)   → ESP = P-4
+;   2) push [P+16] = EBX (arg1)   → ESP = P-8  (EBX está em (P-4)+20 = P+16 ✓)
+;   3) push [P+28] = EAX (num)    → ESP = P-12 (EAX está em (P-8)+36 = P+28 ✓)
+;
+; Após o retorno, EAX contém o valor de retorno de syscall_dispatch.
+; Salvamos EAX no slot da PUSHA frame para que ring3 veja o valor em EAX
+; depois do IRET.
 ;
 isr_syscall_stub:
     pusha
-    push dword [esp + 16]    ; EBX = arg1   (segundo parâmetro)
-    push dword [esp + 32]    ; EAX = num    (primeiro parâmetro, offset +4 por causa do push anterior)
+    push dword [esp + 24]    ; arg2 = ECX  (terceiro parâmetro — cdecl: rightmost first)
+    push dword [esp + 20]    ; arg1 = EBX  (segundo parâmetro — offset +4 após push anterior)
+    push dword [esp + 36]    ; num  = EAX  (primeiro parâmetro — offset +8 após 2 pushes)
     call syscall_dispatch
-    add esp, 8               ; limpa os 2 argumentos da stack
+    add esp, 12              ; limpa os 3 argumentos — ESP volta ao topo do frame PUSHA
+    mov [esp + 28], eax      ; salva retorno no slot EAX do frame antes de qualquer switch
+
+    ; ── sys_yield: troca voluntária de CPU ───────────────────────────
+    ; Se yield_pending=1, fazemos o mesmo context switch do isr_timer_stub.
+    ; Neste ponto ESP aponta para o frame PUSHA idêntico ao que o timer usa
+    ; (cross-privilege INT da ring3 produziu o mesmo SS3:ESP3:EFLAGS:CS3:EIP3).
+    cmp dword [yield_pending], 0
+    je .no_yield
+    mov dword [yield_pending], 0   ; consome o flag antes de trocar
+    push esp                       ; arg para sched_tick: topo do frame atual
+    call sched_tick                ; salva task atual, retorna kernel_esp da próxima
+    add esp, 4
+    mov esp, eax                   ; comuta para kernel stack da próxima task
+.no_yield:
     popa
     iret                     ; retorna para ring3 — CPU restaura SS3:ESP3

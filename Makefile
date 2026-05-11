@@ -38,8 +38,11 @@ pmm.o: mm/pmm.c
 paging.o: mm/paging.c
 	$(CC) $(CFLAGS) -c mm/paging.c -o paging.o
 
-kernel.bin: entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o
-	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o -o kernel.bin
+sched.o: kernel/sched.c
+	$(CC) $(CFLAGS) -c kernel/sched.c -o sched.o
+
+kernel.bin: entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o
+	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o -o kernel.bin
 
 os.img: boot.bin kernel.bin
 	cat boot.bin kernel.bin > os.img
@@ -48,4 +51,4 @@ run: os.img
 	qemu-system-i386 -drive format=raw,file=os.img
 
 clean:
-	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o kernel.bin os.img
+	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o kernel.bin os.img

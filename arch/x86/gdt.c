@@ -177,3 +177,14 @@ void gdt_init(void) {
      * A CPU usa isso para saber onde buscar esp0/ss0 nas transições de ring. */
     __asm__ volatile ("ltr %%ax" : : "a"((unsigned short)0x28));
 }
+
+/* tss_set_esp0 — atualiza a kernel stack usada na próxima entrada em ring0.
+ *
+ * Chamado pelo scheduler a cada context switch: cada task tem sua própria
+ * kernel stack, então TSS.esp0 deve apontar para o topo da stack da task
+ * ATUAL antes que ela retorne para ring3. Sem isso, a próxima interrupção
+ * vinda de ring3 usaria a kernel stack errada e corromperia outro contexto.
+ */
+void tss_set_esp0(unsigned int esp0) {
+    tss.esp0 = esp0;
+}

@@ -150,14 +150,12 @@ void idt_init(void) {
 
     /* 4. Aponta IDTR para nossa tabela e carrega com LIDT
      *    Após isso, a CPU já sabe onde buscar os handlers.
-     *    Mas interrupções ainda estão DESABILITADAS (flag IF=0).
+     *    Interrupções permanecem DESABILITADAS (IF=0) intencionalmente:
+     *    serão ativadas pelo IRET de sched_start, que restaura EFLAGS=0x202
+     *    (IF=1) da task 0. Isso evita um IRQ0 prematuro antes do scheduler
+     *    ter inicializado as tasks.
      */
     idtr.limit = sizeof(idt) - 1;
     idtr.base  = (unsigned int)idt;
     __asm__ volatile ("lidt (%0)" : : "r"(&idtr));
-
-    /* 5. Habilita interrupções — seta o bit IF no EFLAGS
-     *    A partir daqui, o timer e teclado podem interromper a CPU.
-     */
-    __asm__ volatile ("sti");
 }

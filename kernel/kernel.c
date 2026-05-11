@@ -13,9 +13,10 @@
 #include "idt.h"
 #include "pmm.h"
 #include "paging.h"
+#include "sched.h"
 
 extern void shell_main(void);
-extern void jump_to_ring3(unsigned int entry, unsigned int stack);
+extern void idle_task(void);
 
 /* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 1 — VGA
@@ -136,6 +137,33 @@ void isr_timer_handler(void) {
     pic_eoi();
 }
 
+/* ── Buffer circular de teclado ──────────────────────────────────────
+ *
+ * Produtor: isr_keyboard_handler (roda em IRQ1, ring0)
+ * Consumidor: sys_read (roda em syscall ring0, com STI ativo)
+ *
+ * Invariante: head == tail → vazio; (head+1)%SIZE == tail → cheio.
+ * Os índices são unsigned int — operações de 32 bits são atômicas em
+ * x86, então não precisamos de lock para single-producer/single-consumer.
+ */
+#define KBUF_SIZE 256
+static volatile unsigned char kbuf[KBUF_SIZE];
+static volatile unsigned int  kbuf_head = 0;   /* próxima posição de escrita */
+static volatile unsigned int  kbuf_tail = 0;   /* próxima posição de leitura */
+
+static void kbuf_push(unsigned char c) {
+    unsigned int next = (kbuf_head + 1) % KBUF_SIZE;
+    if (next != kbuf_tail)                    /* só enfileira se não estiver cheio */
+        kbuf[kbuf_head] = c, kbuf_head = next;
+}
+
+static int kbuf_pop(unsigned char *c) {
+    if (kbuf_tail == kbuf_head) return 0;     /* vazio */
+    *c = kbuf[kbuf_tail];
+    kbuf_tail = (kbuf_tail + 1) % KBUF_SIZE;
+    return 1;
+}
+
 void isr_keyboard_handler(void) {
     unsigned char scancode = inb(0x60);
 
@@ -144,6 +172,7 @@ void isr_keyboard_handler(void) {
     if (scancode < sizeof(scancode_map)) {
         char c = scancode_map[scancode];
         if (c == 8) {
+            /* Backspace: apaga visualmente E enfileira no buffer */
             if (cursor_col > 0) {
                 cursor_col--;
             } else if (cursor_row > 0) {
@@ -152,28 +181,69 @@ void isr_keyboard_handler(void) {
             }
             unsigned char color = make_color(COLOR_GRAY, COLOR_BLACK);
             vga[cursor_row * VGA_COLS + cursor_col] = ' ' | ((unsigned short)color << 8);
+            kbuf_push(8);
         } else if (c != 0) {
             vga_putchar(c, make_color(COLOR_WHITE, COLOR_BLACK));
+            kbuf_push(c);   /* echo já feito acima; buffer guarda para sys_read */
         }
     }
 
     pic_eoi();
 }
 
-/* syscall_dispatch — despachante de syscalls (chamado pelo isr_syscall_stub)
+/* syscall_dispatch — despachante de syscalls
  *
- * Convenção:  eax = número do syscall,  ebx = arg1
- * Chamado de ring0 após "int 0x80" vir de ring3.
+ * Convenção: eax=num, ebx=arg1, ecx=arg2
+ * Retorno:   eax (visível em ring3 após iret)
  */
-void syscall_dispatch(unsigned int num, unsigned int arg1) {
+int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
     if (num == 1) {
+        /* sys_write: imprime string null-terminated no VGA */
         vga_print((const char*)arg1, make_color(COLOR_WHITE, COLOR_BLACK));
+        return 0;
     } else if (num == 2) {
-        /* sys_exit: ring3 encerrou — volta ao modo kernel e para
-         * Num OS real: retornaria ao scheduler; aqui fazemos halt */
+        /* sys_exit: ring3 encerrou */
         vga_print_ln("\n[KERNEL] ring3 encerrou. Sistema parado.", make_color(COLOR_CYAN, COLOR_BLACK));
         for (;;) __asm__ volatile ("hlt");
+    } else if (num == 3) {
+        /* sys_read: lê uma linha do teclado para buf[arg1], até arg2-1 chars.
+         *
+         * Precisamos de STI aqui porque o gate INT 0x80 é interrupt gate
+         * (desliga IF automaticamente). Sem STI, o IRQ1 nunca dispara
+         * e ficamos em spin loop eterno — deadlock garantido.
+         */
+        char *buf = (char*)arg1;
+        unsigned int max = arg2;
+        unsigned int n = 0;
+
+        __asm__ volatile ("sti");   /* habilita IRQs para o teclado poder alimentar kbuf */
+
+        while (n < max - 1) {
+            unsigned char c;
+            while (!kbuf_pop(&c)) {}   /* spin até chegar um byte no buffer */
+
+            if (c == '\n') break;      /* Enter: fim da linha */
+            if (c == 8) {             /* Backspace: desfaz último char no buffer lógico */
+                if (n > 0) n--;
+            } else {
+                buf[n++] = c;
+            }
+        }
+        buf[n] = '\0';
+
+        __asm__ volatile ("cli");   /* desliga IRQs antes de retornar ao stub */
+        return (int)n;
+    } else if (num == 4) {
+        /* sys_yield: cede a CPU voluntariamente para a próxima task. */
+        sched_request_yield();
+        return 0;
+    } else if (num == 5) {
+        /* sys_sleep(ticks): dorme N ticks do timer (~18 ticks/s no PIT padrão).
+         * arg1 = número de ticks. Retorna quando a task for acordada. */
+        sched_sleep(arg1);
+        return 0;
     }
+    return -1;
 }
 
 
@@ -255,20 +325,31 @@ void kernel_main(void) {
     pmm_free_page(pg);
     vga_putchar('\n', 0);
 
-    /* ── Ring 3 ── */
-    vga_print_ln("[R3]  Alocando stack de usuario...", make_color(COLOR_CYAN, COLOR_BLACK));
+    /* ── Scheduler + Ring 3 (etapa 10: multitasking) ── */
+    vga_print_ln("[SCHED] Inicializando scheduler round-robin...", make_color(COLOR_CYAN, COLOR_BLACK));
 
-    /* Aloca 1 página (4096 bytes) do PMM para a stack de ring3.
-     * Stack x86 cresce para baixo: passamos o TOPO da página (+4096). */
-    unsigned int ustack_top = (unsigned int)pmm_alloc_page() + 4096;
+    sched_init();
 
-    vga_print    ("[R3]  Saltando para ring3: entry=", make_color(COLOR_CYAN, COLOR_BLACK));
-    vga_print_hex((unsigned int)shell_main,            make_color(COLOR_WHITE, COLOR_BLACK));
-    vga_print    ("  stack=",                          make_color(COLOR_CYAN, COLOR_BLACK));
-    vga_print_hex(ustack_top,                          make_color(COLOR_WHITE, COLOR_BLACK));
+    /* Task 0: shell interativo */
+    unsigned int ustack0 = (unsigned int)pmm_alloc_page() + 4096;
+    sched_add_task((unsigned int)shell_main, ustack0);
+    vga_print    ("[SCHED] task 0: shell_main  entry=", make_color(COLOR_GRAY,  COLOR_BLACK));
+    vga_print_hex((unsigned int)shell_main,             make_color(COLOR_WHITE, COLOR_BLACK));
     vga_putchar('\n', 0);
 
-    /* A partir daqui o kernel entrega o controle para ring3.
-     * jump_to_ring3 não retorna — usa IRET para mudar CPL 0 → 3. */
-    jump_to_ring3((unsigned int)shell_main, ustack_top);
+    /* Task 1: idle — roda em ring3, nunca termina, prova o context switch */
+    unsigned int ustack1 = (unsigned int)pmm_alloc_page() + 4096;
+    sched_add_task((unsigned int)idle_task, ustack1);
+    vga_print    ("[SCHED] task 1: idle_task   entry=", make_color(COLOR_GRAY,  COLOR_BLACK));
+    vga_print_hex((unsigned int)idle_task,              make_color(COLOR_WHITE, COLOR_BLACK));
+    vga_putchar('\n', 0);
+
+    /* IDT carregada sem STI — interrupções ativadas pelo IRET de sched_start
+     * (que restaura EFLAGS=0x202, IF=1). Isso evita IRQ0 prematuro. */
+    idt_init();
+
+    vga_print_ln("[SCHED] Iniciando task 0 via IRET...", make_color(COLOR_GREEN, COLOR_BLACK));
+
+    /* Nunca retorna: restaura contexto da task 0 e salta para ring3. */
+    sched_start();
 }
