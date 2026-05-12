@@ -34,6 +34,17 @@ void sched_init(void) {
     current    = 0;
 }
 
+/* Accessors usados pelos testes (e disponíveis pro debug futuro).
+ * Reading-only — testes só observam, não mexem nos índices. */
+int sched_task_count(void) {
+    return task_count;
+}
+
+task_t *sched_get_task(int i) {
+    if (i < 0 || i >= task_count) return 0;
+    return &tasks[i];
+}
+
 /* sched_add_task — cria uma nova task ring3.
  *
  * Aloca uma kernel stack do PMM e monta um frame falso como se a task
