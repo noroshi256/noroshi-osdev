@@ -11,3 +11,6 @@ compile_commands.json
 *.kate-swp
 *~
 kernel.elf
+
+# graphify knowledge graph output (auto-gerado por `graphify update .`)
+graphify-out/
