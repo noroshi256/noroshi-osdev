@@ -105,6 +105,35 @@ void paging_init(void) {
      * O identity mapping funcionou — sem triple fault. */
 }
 
+/* paging_create_user_pd — cria um Page Directory por processo.
+ *
+ * Estratégia:
+ *   1. Aloca 1 página do PMM → novo PD zerado
+ *   2. Copia as 4 PDEs do PD do boot (kernel mapping: 0x000000–0xFFFFFF)
+ *      para o novo PD.  As Page Tables em si são *compartilhadas* — não
+ *      copiamos as PTs, só os ponteiros do PD para elas.
+ *   3. Retorna o endereço físico do novo PD (vai para tasks[i].page_dir e
+ *      eventualmente para CR3 no context switch).
+ *
+ * Por que compartilhar as PTs do kernel?
+ *   Se o kernel escreve algo em 0x100000 (ex: aloca via PMM), essa escrita
+ *   modifica a PT física — e todos os processos, que apontam para a mesma
+ *   PT, enxergam a mudança automaticamente.  Sem sincronização extra.
+ *
+ * Entradas 4–1023 ficam zeradas (P=0).  Qualquer acesso a virtual > 16MB
+ *   gera #PF — o que é o comportamento correto por enquanto.
+ */
+unsigned int paging_create_user_pd(void) {
+    unsigned int *new_pd = (unsigned int *)pmm_alloc_page();
+    zero_page(new_pd);
+
+    /* Copia os 4 PDEs do kernel — compartilha as PTs, não as duplica */
+    for (int i = 0; i < 4; i++)
+        new_pd[i] = page_directory[i];
+
+    return (unsigned int)new_pd;
+}
+
 /* Retorna o endereço do Page Directory (para debug) */
 unsigned int paging_pd_addr(void) {
     return (unsigned int)page_directory;

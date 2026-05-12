@@ -53,5 +53,42 @@ os.img: boot.bin kernel.bin
 run: os.img
 	qemu-system-i386 -drive format=raw,file=os.img
 
+# ── Test build ─────────────────────────────────────────────────────
+# Compila o kernel com -DKTEST: kernel_main desvia pra ktest_run() em vez
+# de iniciar o scheduler. Objetos com sufixo -t pra não pisar no build normal.
+
+TEST_CFLAGS = $(CFLAGS) -DKTEST
+
+kernel-t.o: kernel/kernel.c
+	$(CC) $(TEST_CFLAGS) -c kernel/kernel.c -o kernel-t.o
+
+ktest.o: tests/ktest.c
+	$(CC) $(TEST_CFLAGS) -Itests -c tests/ktest.c -o ktest.o
+
+kernel-test.bin: entry.o isr.o ring3.o shell.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o ktest.o
+	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o ktest.o -o kernel-test.bin
+
+os-test.img: boot.bin kernel-test.bin
+	cat boot.bin kernel-test.bin > os-test.img
+
+# `make test` — boot headless, captura serial, checa exit code do QEMU.
+# isa-debug-exit faz QEMU sair com (code<<1)|1, então 0x10 → 33, 0x11 → 35.
+test: os-test.img
+	@echo "── Running NoroshiOS kernel tests ──"
+	@set +e; \
+	qemu-system-i386 -drive format=raw,file=os-test.img \
+		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+		-serial stdio -display none -no-reboot; \
+	code=$$?; \
+	echo "── QEMU exit: $$code ──"; \
+	if [ $$code -eq 33 ]; then \
+		echo "✅ ALL TESTS PASSED"; exit 0; \
+	elif [ $$code -eq 35 ]; then \
+		echo "❌ TESTS FAILED"; exit 1; \
+	else \
+		echo "⚠️  Unexpected exit code (boot crash?)"; exit 2; \
+	fi
+
 clean:
-	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o kernel.bin os.img
+	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o kernel.bin os.img \
+	      kernel-t.o ktest.o kernel-test.bin os-test.img

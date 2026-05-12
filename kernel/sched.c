@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "pmm.h"
 #include "gdt.h"
+#include "paging.h"
 
 /* Seletores ring3 com RPL=3 (bits 0-1 = 11) */
 #define RING3_CODE 0x1B   /* GDT[3] << 3 | 3 */
@@ -63,6 +64,12 @@ void sched_add_task(unsigned int entry, unsigned int ustack_top) {
 
     unsigned char *kstack = (unsigned char *)pmm_alloc_page();
     t->kernel_stack_top   = (unsigned int)(kstack + KSTACK_SIZE);
+
+    /* Cada processo ganha seu próprio Page Directory.
+     * O kernel mapping (16MB) é copiado automaticamente por
+     * paging_create_user_pd — o processo enxerga o kernel,
+     * mas futuras entradas user-space podem ser privadas. */
+    t->page_dir = paging_create_user_pd();
 
     /* Constrói o frame de baixo para cima (sp decrementa a cada *--sp) */
     unsigned int *sp = (unsigned int *)(kstack + KSTACK_SIZE);
@@ -121,6 +128,19 @@ unsigned int sched_tick(unsigned int esp) {
     }
     current = next;
 
+    /* Troca o espaço de endereçamento: carrega o PD da próxima task.
+     *
+     * Por que é seguro fazer aqui (dentro de sched_tick)?
+     *   Ainda estamos na kernel stack, cujos endereços (> 0x100000) são
+     *   mapeados identicamente em TODOS os PDs.  Após o mov CR3, o TLB
+     *   é flusheado, mas a próxima instrução buscada ainda encontra o
+     *   código do kernel mapeado corretamente.
+     *
+     * O isr_timer_stub vai então:  mov esp, eax → popa → iret
+     *   Esse "eax" (kernel_esp abaixo) aponta para a kernel stack da
+     *   nova task — também dentro dos 16MB compartilhados.  Seguro. */
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(tasks[current].page_dir) : "memory");
+
     tss_set_esp0(tasks[current].kernel_stack_top);
     return tasks[current].kernel_esp;
 }
@@ -143,6 +163,11 @@ void sched_sleep(unsigned int ticks) {
  */
 void sched_start(void) {
     tss_set_esp0(tasks[0].kernel_stack_top);
+
+    /* Ativa o espaço de endereçamento da task 0 antes do primeiro iret.
+     * A partir daqui, CR3 sempre reflete a task em execução. */
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(tasks[0].page_dir) : "memory");
+
     unsigned int esp = tasks[0].kernel_esp;
     __asm__ volatile (
         "mov %0, %%esp \n"

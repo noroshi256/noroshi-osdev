@@ -50,8 +50,8 @@ start:
 load_kernel:
     mov bx, KERNEL_OFFSET   ; es:bx = 0x0000:0x1000 (onde gravar na RAM)
     mov ah, 0x02             ; função: ler setores
-    mov al, 15               ; quantidade de setores (15 * 512 = 7680 bytes)
-                             ; suficiente pro nosso kernel pequeno
+    mov al, 64               ; quantidade de setores (64 * 512 = 32 KB)
+                             ; folga pro modo KTEST (kernel-test.bin > 15KB)
     mov ch, 0                ; cilindro 0
     mov cl, 2                ; começa no setor 2 (setor 1 é o bootloader)
     mov dh, 0                ; cabeça 0

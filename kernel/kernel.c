@@ -362,6 +362,14 @@ void kernel_main(void) {
     vga_print_ln("[VFS]  Ramdisk inicializado (8 slots x 512 bytes)", make_color(COLOR_GREEN, COLOR_BLACK));
     vga_putchar('\n', 0);
 
+#ifdef KTEST
+    /* Modo teste: roda a suíte de ktest e encerra QEMU via isa-debug-exit.
+     * Não chega no scheduler — testes rodam em ring0, sem multitasking. */
+    extern void ktest_run(void);
+    ktest_run();
+    __builtin_unreachable();
+#endif
+
     /* ── Scheduler + Ring 3 (etapa 10: multitasking) ── */
     vga_print_ln("[SCHED] Inicializando scheduler round-robin...", make_color(COLOR_CYAN, COLOR_BLACK));
 

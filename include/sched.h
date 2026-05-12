@@ -18,9 +18,10 @@ typedef enum { TASK_READY = 0, TASK_RUNNING, TASK_SLEEPING, TASK_DEAD } task_sta
 typedef struct {
     unsigned int kernel_esp;
     unsigned int kernel_stack_top;
+    unsigned int page_dir;        /* endereço físico do PD — valor gravado em CR3 */
     task_state_t state;
     int id;
-    unsigned int sleep_ticks;   /* decrementado a cada IRQ0; 0 = acordada */
+    unsigned int sleep_ticks;     /* decrementado a cada IRQ0; 0 = acordada */
 } task_t;
 
 void         sched_init(void);
