@@ -186,6 +186,44 @@ static void suite_paging(void) {
                             "kernel PT not shared between PDs");
         }
     END
+
+    TEST("map_user_page isola memoria entre PDs (etapa 14)")
+        /* Cria 2 PDs, aloca 2 paginas fisicas, mapeia o MESMO virt em
+         * cada PD apontando pra phys diferentes.  Depois troca CR3 e
+         * confirma que cada PD enxerga seu proprio conteudo. */
+        unsigned int pd_a = paging_create_user_pd();
+        unsigned int pd_b = paging_create_user_pd();
+        unsigned int phys_a = (unsigned int)pmm_alloc_page();
+        unsigned int phys_b = (unsigned int)pmm_alloc_page();
+        KTEST_ASSERT_NE(phys_a, phys_b, "PMM devolveu mesma pagina");
+
+        const unsigned int V = 0xBFFFF000;
+        paging_map_user_page(pd_a, V, phys_a, PG_WRITE | PG_USER);
+        paging_map_user_page(pd_b, V, phys_b, PG_WRITE | PG_USER);
+
+        unsigned int saved_cr3 = paging_get_cr3();
+
+        /* PD-A: escreve magic no virt V */
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(pd_a) : "memory");
+        *(volatile unsigned int *)V = 0xCAFEBABE;
+
+        /* PD-B: escreve OUTRO magic no MESMO virt V */
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(pd_b) : "memory");
+        *(volatile unsigned int *)V = 0xDEADBEEF;
+
+        /* Volta pra PD-A e confirma que CAFEBABE sobreviveu —
+         * a escrita do PD-B foi pra OUTRA pagina fisica. */
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(pd_a) : "memory");
+        unsigned int seen_a = *(volatile unsigned int *)V;
+
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(pd_b) : "memory");
+        unsigned int seen_b = *(volatile unsigned int *)V;
+
+        __asm__ volatile ("mov %0, %%cr3" : : "r"(saved_cr3) : "memory");
+
+        KTEST_ASSERT_EQ(seen_a, 0xCAFEBABE, "PD-A nao manteve seu valor");
+        KTEST_ASSERT_EQ(seen_b, 0xDEADBEEF, "PD-B nao manteve seu valor");
+    END
 }
 
 /* ═══════════════════════════════════════════════════════════════════
