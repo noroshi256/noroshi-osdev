@@ -1,0 +1,33 @@
+#!/bin/sh
+# .githooks/pre-commit — roda 'make test' antes de cada commit
+#
+# Só dispara se algum arquivo de código foi modificado (.c, .h, .asm, .ld,
+# Makefile). Edits em .md/.gitignore/etc passam direto.
+#
+# Para ativar localmente (uma vez por clone):
+#   git config core.hooksPath .githooks
+
+set -e
+
+# Lista os arquivos staged que importam pra build/teste.
+changed=$(git diff --cached --name-only --diff-filter=ACM \
+          | grep -E '\.(c|h|asm|ld)$|Makefile$' || true)
+
+if [ -z "$changed" ]; then
+    exit 0
+fi
+
+echo "── pre-commit: rodando make test ──"
+log=$(mktemp)
+if ! timeout 30 make test >"$log" 2>&1; then
+    echo
+    echo "❌ make test FAILED — commit abortado"
+    echo "── output (últimas 30 linhas) ──"
+    tail -30 "$log"
+    rm -f "$log"
+    exit 1
+fi
+
+n=$(grep -c '    PASS' "$log" || echo 0)
+echo "✅ $n tests passaram"
+rm -f "$log"
