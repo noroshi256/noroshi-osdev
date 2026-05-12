@@ -134,6 +134,58 @@ unsigned int paging_create_user_pd(void) {
     return (unsigned int)new_pd;
 }
 
+/* paging_map_user_page — instala um mapeamento virt→phys num PD qualquer.
+ *
+ * Decomposição do endereço virtual (32-bit, paginação 2-level):
+ *
+ *   31      22 21      12 11        0
+ *   ┌─────────┬─────────┬───────────┐
+ *   │ pd_idx  │ pt_idx  │  offset   │
+ *   │ 10 bits │ 10 bits │  12 bits  │
+ *   └─────────┴─────────┴───────────┘
+ *
+ *   pd_idx  = virt >> 22         → seleciona entrada no Page Directory
+ *   pt_idx  = (virt >> 12) & 0x3FF → seleciona entrada na Page Table
+ *   offset  = virt & 0xFFF       → byte dentro da página (irrelevante aqui)
+ *
+ * Caminho:
+ *   1. Olha o PDE. Se não tem PT (P=0), aloca uma do PMM, zera, e
+ *      grava no PD com USER|WRITE|PRESENT.
+ *      ⚠ U/S no PDE precisa ser 1 também — a CPU faz AND lógico das
+ *      flags dos dois níveis pra decidir acesso ring3.
+ *   2. Pega o ponteiro físico da PT (que é também virtual, identity-map).
+ *   3. Grava phys | flags | PRESENT no PTE.
+ *
+ * Por que o cast de PT pra (unsigned int*) funciona?
+ *   A PT vive em memória física, no range 0x100000+ (PMM). Esse range
+ *   está identity-mapped no nosso esquema (etapa 6), então o endereço
+ *   físico é também um endereço virtual válido. Vale enquanto o kernel
+ *   só toca PTs de PDs alocados via PMM. */
+void paging_map_user_page(unsigned int pd, unsigned int virt,
+                          unsigned int phys, unsigned int flags) {
+    unsigned int *pd_ptr = (unsigned int *)pd;
+    unsigned int pd_idx  = virt >> 22;
+    unsigned int pt_idx  = (virt >> 12) & 0x3FF;
+
+    unsigned int *pt;
+    if (!(pd_ptr[pd_idx] & PAGE_PRESENT)) {
+        pt = (unsigned int *)pmm_alloc_page();
+        zero_page(pt);
+        pd_ptr[pd_idx] = (unsigned int)pt | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    } else {
+        /* Reutiliza PT existente — máscara remove os flags pra pegar só
+         * o endereço físico (bits 12-31). */
+        pt = (unsigned int *)(pd_ptr[pd_idx] & 0xFFFFF000);
+    }
+
+    pt[pt_idx] = (phys & 0xFFFFF000) | flags | PAGE_PRESENT;
+
+    /* Se o virt mapeado pertence ao espaço do PD atualmente em CR3,
+     * o TLB pode ter cacheado a tradução antiga (de "not present").
+     * INVLPG invalida só essa entrada — barato e correto. */
+    __asm__ volatile ("invlpg (%0)" : : "r"(virt) : "memory");
+}
+
 /* Retorna o endereço do Page Directory (para debug) */
 unsigned int paging_pd_addr(void) {
     return (unsigned int)page_directory;
