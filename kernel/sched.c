@@ -68,7 +68,7 @@ task_t *sched_get_task(int i) {
  *   [kernel_esp + 44]  ESP3 = user_stack_top (cross-privilege: iret restaura ESP)
  *   [kernel_esp + 48]  SS3  = 0x23 (ring3 data segment)
  */
-void sched_add_task(unsigned int entry, unsigned int ustack_top) {
+void sched_add_task(unsigned int entry) {
     task_t *t = &tasks[task_count];
     t->id    = task_count++;
     t->state = TASK_READY;
@@ -79,15 +79,24 @@ void sched_add_task(unsigned int entry, unsigned int ustack_top) {
     /* Cada processo ganha seu próprio Page Directory.
      * O kernel mapping (16MB) é copiado automaticamente por
      * paging_create_user_pd — o processo enxerga o kernel,
-     * mas futuras entradas user-space podem ser privadas. */
+     * mas user pages são privadas. */
     t->page_dir = paging_create_user_pd();
+
+    /* User stack privado: aloca 1 página física e mapeia em
+     * USER_STACK_TOP-4096 dentro do PD desta task. Outras tasks
+     * têm o mesmo virt apontando pra páginas físicas diferentes —
+     * isolamento de memória entre processos. */
+    unsigned int ustack_phys = (unsigned int)pmm_alloc_page();
+    paging_map_user_page(t->page_dir,
+                         USER_STACK_TOP - 4096, ustack_phys,
+                         PG_WRITE | PG_USER);
 
     /* Constrói o frame de baixo para cima (sp decrementa a cada *--sp) */
     unsigned int *sp = (unsigned int *)(kstack + KSTACK_SIZE);
 
     /* Frame do iret — CPU consome na transição ring0→ring3 */
-    *--sp = RING3_DATA;  /* SS3   */
-    *--sp = ustack_top;  /* ESP3  */
+    *--sp = RING3_DATA;        /* SS3   */
+    *--sp = USER_STACK_TOP;    /* ESP3 — topo do stack PRIVADO em ring3 */
     *--sp = 0x202;       /* EFLAGS: IF=1, bit1 reservado (sempre 1 em x86) */
     *--sp = RING3_CODE;  /* CS3   */
     *--sp = entry;       /* EIP   */

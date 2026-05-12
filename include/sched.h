@@ -24,8 +24,18 @@ typedef struct {
     unsigned int sleep_ticks;     /* decrementado a cada IRQ0; 0 = acordada */
 } task_t;
 
+/* Endereço virtual do topo do user stack — definido fora da identity-map,
+ * cada task vê o mesmo virt apontando pra páginas físicas privadas. */
+#define USER_STACK_TOP  0xC0000000u
+
 void         sched_init(void);
-void         sched_add_task(unsigned int entry_ring3, unsigned int user_stack_top);
+
+/* Cria uma nova task ring3. Aloca internamente:
+ *   - Page Directory privado (paging_create_user_pd)
+ *   - 1 página física pra user stack, mapeada em virt USER_STACK_TOP-4096
+ * O caller só passa o entry point. */
+void         sched_add_task(unsigned int entry_ring3);
+
 void         sched_start(void);               /* nunca retorna */
 unsigned int sched_tick(unsigned int esp);    /* chamado do isr_timer_stub */
 void         sched_request_yield(void);       /* sinaliza troca voluntária de CPU */

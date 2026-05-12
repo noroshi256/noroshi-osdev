@@ -375,16 +375,14 @@ void kernel_main(void) {
 
     sched_init();
 
-    /* Task 0: shell interativo */
-    unsigned int ustack0 = (unsigned int)pmm_alloc_page() + 4096;
-    sched_add_task((unsigned int)shell_main, ustack0);
+    /* Task 0: shell interativo — stack privado é alocado dentro de sched_add_task */
+    sched_add_task((unsigned int)shell_main);
     vga_print    ("[SCHED] task 0: shell_main  entry=", make_color(COLOR_GRAY,  COLOR_BLACK));
     vga_print_hex((unsigned int)shell_main,             make_color(COLOR_WHITE, COLOR_BLACK));
     vga_putchar('\n', 0);
 
     /* Task 1: idle — roda em ring3, nunca termina, prova o context switch */
-    unsigned int ustack1 = (unsigned int)pmm_alloc_page() + 4096;
-    sched_add_task((unsigned int)idle_task, ustack1);
+    sched_add_task((unsigned int)idle_task);
     vga_print    ("[SCHED] task 1: idle_task   entry=", make_color(COLOR_GRAY,  COLOR_BLACK));
     vga_print_hex((unsigned int)idle_task,              make_color(COLOR_WHITE, COLOR_BLACK));
     vga_putchar('\n', 0);
