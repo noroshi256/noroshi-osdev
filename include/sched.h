@@ -30,3 +30,7 @@ void         sched_start(void);               /* nunca retorna */
 unsigned int sched_tick(unsigned int esp);    /* chamado do isr_timer_stub */
 void         sched_request_yield(void);       /* sinaliza troca voluntária de CPU */
 void         sched_sleep(unsigned int ticks); /* dorme N ticks e cede a CPU */
+
+/* Accessors para testes — devolvem só leitura do estado interno. */
+int      sched_task_count(void);
+task_t  *sched_get_task(int i);   /* retorna 0 se i fora de range */
