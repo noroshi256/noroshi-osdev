@@ -250,9 +250,9 @@ static void suite_sched(void) {
 
     TEST("add_task incrementa contador")
         /* Endereços fictícios — não vamos executar essas tasks. */
-        sched_add_task(0x1000, 0x90000);
+        sched_add_task(0x1000);
         KTEST_ASSERT_EQ(sched_task_count(), 1, "1a task nao contou");
-        sched_add_task(0x2000, 0x91000);
+        sched_add_task(0x2000);
         KTEST_ASSERT_EQ(sched_task_count(), 2, "2a task nao contou");
     END
 
@@ -306,7 +306,7 @@ static void suite_syscall(void) {
     /* Estado limpo: ramdisk vazio, scheduler com pelo menos 1 task
      * (sys_sleep escreveria em tasks[current]; precisa existir). */
     vfs_init();
-    if (sched_task_count() == 0) sched_add_task(0x1000, 0x90000);
+    if (sched_task_count() == 0) sched_add_task(0x1000);
 
     TEST("syscall desconhecida retorna -1")
         KTEST_ASSERT_EQ(syscall_dispatch(99, 0, 0), (unsigned int)-1,
