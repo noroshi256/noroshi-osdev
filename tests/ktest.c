@@ -17,6 +17,12 @@
 #include "pmm.h"
 #include "paging.h"
 #include "vfs.h"
+#include "sched.h"
+
+/* Símbolos do kernel.c — não estão em vfs.h/sched.h porque são privados
+ * ao caminho de exceção/interrupção, mas testes precisam chamar direto. */
+extern int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2);
+extern int yield_pending;
 
 /* ═══════════════════════════════════════════════════════════════════
  * I/O — VGA já existe; só precisamos do COM1 pra CI.
@@ -225,6 +231,128 @@ static void suite_vfs(void) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+ * SUÍTE 4 — Scheduler (estado interno, sem rodar context switch)
+ *
+ * Não executamos sched_start nem deixamos timer disparar — testes rodam
+ * em ring0 com IF=0.  Só inspecionamos o estado que sched_add_task /
+ * sched_sleep / sched_request_yield deixam visível via accessors.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static void suite_sched(void) {
+    ktest_log("\n[SUITE] Scheduler\n");
+
+    /* Reset limpo — não libera páginas anteriores (leak controlado em testes). */
+    sched_init();
+
+    TEST("init zera task_count")
+        KTEST_ASSERT_EQ(sched_task_count(), 0, "task_count != 0 apos init");
+    END
+
+    TEST("add_task incrementa contador")
+        /* Endereços fictícios — não vamos executar essas tasks. */
+        sched_add_task(0x1000, 0x90000);
+        KTEST_ASSERT_EQ(sched_task_count(), 1, "1a task nao contou");
+        sched_add_task(0x2000, 0x91000);
+        KTEST_ASSERT_EQ(sched_task_count(), 2, "2a task nao contou");
+    END
+
+    TEST("cada task tem page_dir e kernel stack unicos")
+        task_t *t0 = sched_get_task(0);
+        task_t *t1 = sched_get_task(1);
+        KTEST_ASSERT(t0 != 0 && t1 != 0, "get_task retornou NULL");
+        KTEST_ASSERT_NE(t0->page_dir, 0, "task 0 page_dir == 0");
+        KTEST_ASSERT_NE(t1->page_dir, 0, "task 1 page_dir == 0");
+        KTEST_ASSERT_NE(t0->page_dir, t1->page_dir, "PDs compartilhados!");
+        KTEST_ASSERT_NE(t0->kernel_stack_top, t1->kernel_stack_top, "kstack compartilhada!");
+    END
+
+    TEST("get_task out-of-range retorna NULL")
+        KTEST_ASSERT_EQ((unsigned int)sched_get_task(-1), 0, "negativo retornou ptr");
+        KTEST_ASSERT_EQ((unsigned int)sched_get_task(99), 0, "alto retornou ptr");
+    END
+
+    TEST("request_yield seta yield_pending")
+        yield_pending = 0;
+        sched_request_yield();
+        KTEST_ASSERT_EQ(yield_pending, 1, "yield_pending nao foi setado");
+        yield_pending = 0;  /* restaura — sched_start checa isso */
+    END
+
+    TEST("sleep transiciona task atual para SLEEPING")
+        task_t *t = sched_get_task(0);
+        task_state_t prev = t->state;
+        sched_sleep(7);
+        KTEST_ASSERT_EQ(t->state, TASK_SLEEPING, "estado != SLEEPING");
+        KTEST_ASSERT_EQ(t->sleep_ticks, 7, "sleep_ticks errado");
+        KTEST_ASSERT_EQ(yield_pending, 1, "sleep deveria pedir yield");
+        /* Restaura — não queremos task SLEEPING vagando depois dos testes. */
+        t->state = prev;
+        t->sleep_ticks = 0;
+        yield_pending = 0;
+    END
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * SUÍTE 5 — Syscall dispatch (sem int 0x80 — chama o C direto)
+ *
+ * Testamos a numeração e o roteamento de cada syscall.  Não vai por
+ * int 0x80 porque estamos em ring0 — bypassa a IDT e chama o handler
+ * como função normal.  Cobre o mesmo código que rodaria em ring3.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static void suite_syscall(void) {
+    ktest_log("\n[SUITE] Syscall dispatch\n");
+
+    /* Estado limpo: ramdisk vazio, scheduler com pelo menos 1 task
+     * (sys_sleep escreveria em tasks[current]; precisa existir). */
+    vfs_init();
+    if (sched_task_count() == 0) sched_add_task(0x1000, 0x90000);
+
+    TEST("syscall desconhecida retorna -1")
+        KTEST_ASSERT_EQ(syscall_dispatch(99, 0, 0), (unsigned int)-1,
+                        "unknown deveria retornar -1");
+    END
+
+    TEST("sys_create(7) + sys_open(6) — mesmo arquivo, mesmo fd")
+        int fd_c = syscall_dispatch(7, (unsigned int)"sysc1", 0);
+        KTEST_ASSERT(fd_c >= 0, "sys_create retornou negativo");
+        int fd_o = syscall_dispatch(6, (unsigned int)"sysc1", 0);
+        KTEST_ASSERT_EQ(fd_o, fd_c, "open devolveu fd diferente do create");
+    END
+
+    TEST("sys_fwrite(8) + sys_fread(9) — round-trip")
+        int fd = syscall_dispatch(7, (unsigned int)"sysc2", 0);
+        int n  = syscall_dispatch(8, (unsigned int)fd, (unsigned int)"hi!");
+        KTEST_ASSERT_EQ(n, 3, "fwrite retornou bytes errados");
+
+        char buf[16];
+        int r = syscall_dispatch(9, (unsigned int)fd, (unsigned int)buf);
+        KTEST_ASSERT_EQ(r, 3, "fread retornou bytes errados");
+        KTEST_ASSERT(buf[0]=='h' && buf[1]=='i' && buf[2]=='!', "dados corrompidos");
+    END
+
+    TEST("sys_yield(4) seta yield_pending")
+        yield_pending = 0;
+        int r = syscall_dispatch(4, 0, 0);
+        KTEST_ASSERT_EQ(r, 0, "sys_yield deveria retornar 0");
+        KTEST_ASSERT_EQ(yield_pending, 1, "yield_pending nao mudou");
+        yield_pending = 0;
+    END
+
+    TEST("sys_sleep(5) marca task atual como SLEEPING")
+        task_t *t = sched_get_task(0);
+        task_state_t prev = t->state;
+        int r = syscall_dispatch(5, 12, 0);
+        KTEST_ASSERT_EQ(r, 0, "sys_sleep deveria retornar 0");
+        KTEST_ASSERT_EQ(t->state, TASK_SLEEPING, "task nao foi pra SLEEPING");
+        KTEST_ASSERT_EQ(t->sleep_ticks, 12, "sleep_ticks errado");
+        t->state = prev;
+        t->sleep_ticks = 0;
+        yield_pending = 0;
+    END
+}
+
+/* ═══════════════════════════════════════════════════════════════════
  * ktest_run — entrypoint chamado por kernel_main em modo KTEST.
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -235,6 +363,8 @@ void ktest_run(void) {
     suite_pmm();
     suite_paging();
     suite_vfs();
+    suite_sched();
+    suite_syscall();
 
     ktest_log("\n=== Summary ===\n");
     ktest_log("  total:  ");  ktest_log_dec(ktest_total);  ktest_log("\n");
