@@ -29,6 +29,7 @@ msg_help     db "  Comandos disponíveis:", 10,
              db "    yield      - cede a CPU para a proxima task", 10,
              db "    ls         - lista arquivos do ramdisk", 10,
              db "    cat <arq>  - exibe conteudo de um arquivo", 10,
+             db "    exec <arq> - carrega ELF do ramdisk e executa", 10,
              db "    vfs-demo   - demonstracao do ramdisk", 10, 0
 msg_yielded  db "  [yield] CPU cedida e recuperada.", 10, 0
 
@@ -48,7 +49,10 @@ cmd_yield    db "yield", 0
 cmd_ls       db "ls", 0
 cmd_cat      db "cat ", 0      ; prefixo com espaço — comparado via str_starts_with
 cmd_vfsdemo  db "vfs-demo", 0
+cmd_exec     db "exec ", 0    ; prefixo com espaço — o nome do arquivo vem depois
 
+msg_exec_ok  db "  [exec] task iniciada! Digite 'yield' para ceder a CPU.", 10, 0
+msg_exec_err db "  erro: falha ao carregar ELF (arquivo existe?)", 10, 0
 msg_idle     db "[idle] tick", 10, 0
 
 ; ── Buffer de entrada (variável não-inicializada em .bss) ─────────────
@@ -165,7 +169,7 @@ shell_main:
     mov esi, input_buf
     mov edi, cmd_yield
     call str_eq
-    jne .unknown
+    jne .check_ls
 
     ; sys_yield: cede a CPU agora — o kernel vai para a próxima task
     ; e só volta aqui no próximo quantum desta task.
@@ -197,7 +201,7 @@ shell_main:
     mov esi, input_buf
     mov edi, cmd_cat
     call str_starts_with
-    jne .check_vfsdemo
+    jne .check_exec
 
     ; Após "cat " (4 bytes), ESI aponta para o nome do arquivo
     ; sys_open(6): EBX = nome → fd em EAX
@@ -223,6 +227,33 @@ shell_main:
 .cat_notfound:
     mov eax, 1
     mov ebx, msg_notfound
+    int 0x80
+    jmp .prompt
+
+.check_exec:
+    ; "exec <arquivo>" — carrega ELF do ramdisk e inicia como nova task
+    mov esi, input_buf
+    mov edi, cmd_exec
+    call str_starts_with
+    jne .check_vfsdemo
+
+    ; ESI aponta para o nome do arquivo (após "exec ")
+    ; sys_exec(11): ebx = nome do arquivo → retorna 0 (ok) ou -1 (erro)
+    mov eax, 11
+    mov ebx, esi
+    int 0x80
+
+    cmp eax, 0
+    jl  .exec_err
+
+    mov eax, 1
+    mov ebx, msg_exec_ok
+    int 0x80
+    jmp .prompt
+
+.exec_err:
+    mov eax, 1
+    mov ebx, msg_exec_err
     int 0x80
     jmp .prompt
 

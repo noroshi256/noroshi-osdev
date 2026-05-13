@@ -96,6 +96,18 @@ int vfs_read(int fd, char *buf, unsigned int maxlen) {
     return (int)n;
 }
 
+/* vfs_write_bin — escreve dados binários (pode conter bytes '\0') no arquivo.
+ * Diferente de vfs_write, não usa kstrlen: copia exatamente `size` bytes.
+ * Necessário para ELF, que tem null bytes em headers e padding. */
+int vfs_write_bin(int fd, const unsigned char *data, unsigned int size) {
+    if (fd < 0 || fd >= MAX_FILES || !ramdisk[fd].used) return -1;
+    if (size > MAX_FILESIZE) size = MAX_FILESIZE;
+    for (unsigned int i = 0; i < size; i++)
+        ramdisk[fd].data[i] = (char)data[i];
+    ramdisk[fd].size = size;
+    return (int)size;
+}
+
 /* vfs_get — devolve ponteiro direto para a entrada (para sys_list).
  * Retorna NULL se fd inválido. */
 ramdisk_entry_t *vfs_get(int fd) {

@@ -36,6 +36,14 @@ void         sched_init(void);
  * O caller só passa o entry point. */
 void         sched_add_task(unsigned int entry_ring3);
 
+/* Variante para o ELF loader: recebe um PD já construído (com segmentos
+ * do programa mapeados). Ainda aloca user stack privado dentro desse PD. */
+void         sched_add_task_with_pd(unsigned int entry, unsigned int pd);
+
+/* Marca a task atual como TASK_DEAD e cede a CPU.
+ * Usado por sys_exit para encerrar apenas a task corrente, não o sistema. */
+void         sched_exit_current(void);
+
 void         sched_start(void);               /* nunca retorna */
 unsigned int sched_tick(unsigned int esp);    /* chamado do isr_timer_stub */
 void         sched_request_yield(void);       /* sinaliza troca voluntária de CPU */
