@@ -15,9 +15,15 @@
 #include "paging.h"
 #include "sched.h"
 #include "vfs.h"
+#include "elf.h"
 
 extern void shell_main(void);
 extern void idle_task(void);
+
+/* Blob do hello_user.elf embutido no kernel via objcopy -I binary.
+ * O linker gera esses símbolos automaticamente a partir do arquivo binário. */
+extern unsigned char  _binary_hello_user_elf_start[];
+extern unsigned char  _binary_hello_user_elf_end[];
 
 /* ═══════════════════════════════════════════════════════════════════
  * SEÇÃO 1 — VGA
@@ -203,9 +209,10 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
         vga_print((const char*)arg1, make_color(COLOR_WHITE, COLOR_BLACK));
         return 0;
     } else if (num == 2) {
-        /* sys_exit: ring3 encerrou */
-        vga_print_ln("\n[KERNEL] ring3 encerrou. Sistema parado.", make_color(COLOR_CYAN, COLOR_BLACK));
-        for (;;) __asm__ volatile ("hlt");
+        /* sys_exit: encerra a task atual (TASK_DEAD) e cede a CPU.
+         * Não haltar o sistema — outras tasks continuam rodando. */
+        sched_exit_current();
+        return 0;
     } else if (num == 3) {
         /* sys_read: lê uma linha do teclado para buf[arg1], até arg2-1 chars.
          *
@@ -273,6 +280,23 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
         }
         if (!found)
             vga_print_ln("  (ramdisk vazio)", make_color(COLOR_GRAY, COLOR_BLACK));
+        return 0;
+    } else if (num == 11) {
+        /* sys_exec(name): carrega ELF do ramdisk e cria uma nova task ring3.
+         *
+         * Fluxo:
+         *   1. Abre o arquivo pelo nome no ramdisk
+         *   2. Passa os bytes brutos para elf_load() — que valida o ELF,
+         *      aloca páginas físicas, copia os segmentos e constrói o PD
+         *   3. Cria a task com o PD pronto e o entry point do ELF
+         */
+        int fd = vfs_open((const char *)arg1);
+        if (fd < 0) return -1;
+        ramdisk_entry_t *e = vfs_get(fd);
+        if (!e || !e->used) return -1;
+        unsigned int pd, entry;
+        if (elf_load((const unsigned char *)e->data, e->size, &pd, &entry) < 0) return -1;
+        sched_add_task_with_pd(entry, pd);
         return 0;
     }
     return -1;
@@ -359,7 +383,25 @@ void kernel_main(void) {
 
     /* ── VFS / Ramdisk (etapa 12) ── */
     vfs_init();
-    vga_print_ln("[VFS]  Ramdisk inicializado (8 slots x 512 bytes)", make_color(COLOR_GREEN, COLOR_BLACK));
+    vga_print_ln("[VFS]  Ramdisk inicializado (8 slots x 4KB)", make_color(COLOR_GREEN, COLOR_BLACK));
+
+    /* ── Pré-carrega o ELF de hello_user no ramdisk (etapa 15) ──
+     *
+     * O blob _binary_hello_user_elf_* foi embutido pelo objcopy em tempo
+     * de compilação. Armazenamos no ramdisk para que o shell possa executar
+     * "exec hello.elf" sem precisar de disco ou rede.
+     *
+     * vfs_write_bin é necessário porque ELF tem bytes '\0' internos —
+     * vfs_write usaria kstrlen e truncaria o arquivo no primeiro null. */
+    unsigned int elf_blob_size = (unsigned int)(
+        _binary_hello_user_elf_end - _binary_hello_user_elf_start);
+    int elf_fd = vfs_create("hello.elf");
+    if (elf_fd >= 0) {
+        vfs_write_bin(elf_fd, _binary_hello_user_elf_start, elf_blob_size);
+        vga_print    ("[VFS]  hello.elf carregado: ", make_color(COLOR_GREEN, COLOR_BLACK));
+        vga_print_dec(elf_blob_size, make_color(COLOR_WHITE, COLOR_BLACK));
+        vga_print_ln (" bytes", make_color(COLOR_GRAY, COLOR_BLACK));
+    }
     vga_putchar('\n', 0);
 
 #ifdef KTEST

@@ -45,14 +45,12 @@ task_t *sched_get_task(int i) {
     return &tasks[i];
 }
 
-/* sched_add_task — cria uma nova task ring3.
+/* sched_add_task_with_pd — núcleo da criação de task.
  *
- * Aloca uma kernel stack do PMM e monta um frame falso como se a task
- * tivesse sido interrompida enquanto rodava em ring3. Quando o scheduler
- * "restaurar" esse frame via popa+iret, a CPU vai saltar para entry_ring3
- * com ESP=user_stack_top e CPL=3.
+ * Recebe um PD já construído (pode ter segmentos ELF mapeados) e monta
+ * a kernel stack com o frame falso para o primeiro IRET.
  *
- * Layout que montamos na kernel stack (endereços crescem para cima):
+ * Layout na kernel stack (endereços crescem para cima):
  *
  *   [kernel_esp + 0 ]  EDI = 0          ← popa começa aqui
  *   [kernel_esp + 4 ]  ESI = 0
@@ -62,58 +60,55 @@ task_t *sched_get_task(int i) {
  *   [kernel_esp + 20]  EDX = 0
  *   [kernel_esp + 24]  ECX = 0
  *   [kernel_esp + 28]  EAX = 0
- *   [kernel_esp + 32]  EIP = entry_ring3 ← iret começa aqui
+ *   [kernel_esp + 32]  EIP = entry       ← iret começa aqui
  *   [kernel_esp + 36]  CS  = 0x1B (ring3)
  *   [kernel_esp + 40]  EFLAGS = 0x202   (IF=1, bit1=1)
- *   [kernel_esp + 44]  ESP3 = user_stack_top (cross-privilege: iret restaura ESP)
+ *   [kernel_esp + 44]  ESP3 = USER_STACK_TOP
  *   [kernel_esp + 48]  SS3  = 0x23 (ring3 data segment)
  */
-void sched_add_task(unsigned int entry) {
+void sched_add_task_with_pd(unsigned int entry, unsigned int pd) {
     task_t *t = &tasks[task_count];
     t->id    = task_count++;
     t->state = TASK_READY;
+    t->page_dir = pd;
 
     unsigned char *kstack = (unsigned char *)pmm_alloc_page();
     t->kernel_stack_top   = (unsigned int)(kstack + KSTACK_SIZE);
 
-    /* Cada processo ganha seu próprio Page Directory.
-     * O kernel mapping (16MB) é copiado automaticamente por
-     * paging_create_user_pd — o processo enxerga o kernel,
-     * mas user pages são privadas. */
-    t->page_dir = paging_create_user_pd();
-
-    /* User stack privado: aloca 1 página física e mapeia em
-     * USER_STACK_TOP-4096 dentro do PD desta task. Outras tasks
-     * têm o mesmo virt apontando pra páginas físicas diferentes —
-     * isolamento de memória entre processos. */
+    /* User stack privado no PD recebido — mesmo endereço virtual em todas
+     * as tasks, páginas físicas distintas → isolamento garantido. */
     unsigned int ustack_phys = (unsigned int)pmm_alloc_page();
     paging_map_user_page(t->page_dir,
                          USER_STACK_TOP - 4096, ustack_phys,
                          PG_WRITE | PG_USER);
 
-    /* Constrói o frame de baixo para cima (sp decrementa a cada *--sp) */
     unsigned int *sp = (unsigned int *)(kstack + KSTACK_SIZE);
 
-    /* Frame do iret — CPU consome na transição ring0→ring3 */
-    *--sp = RING3_DATA;        /* SS3   */
-    *--sp = USER_STACK_TOP;    /* ESP3 — topo do stack PRIVADO em ring3 */
-    *--sp = 0x202;       /* EFLAGS: IF=1, bit1 reservado (sempre 1 em x86) */
-    *--sp = RING3_CODE;  /* CS3   */
-    *--sp = entry;       /* EIP   */
+    *--sp = RING3_DATA;
+    *--sp = USER_STACK_TOP;
+    *--sp = 0x202;
+    *--sp = RING3_CODE;
+    *--sp = entry;
 
-    /* Frame do pusha — PUSHA empilha: EAX ECX EDX EBX ESP EBP ESI EDI
-     * Construímos ao contrário (EAX primeiro, EDI por último),
-     * pois sp decrementa: o primeiro *--sp vai para o endereço mais alto. */
     *--sp = 0; /* EAX */
     *--sp = 0; /* ECX */
     *--sp = 0; /* EDX */
     *--sp = 0; /* EBX */
-    *--sp = 0; /* ESP (popa incrementa sp sem salvar — valor aqui é irrelevante) */
+    *--sp = 0; /* ESP */
     *--sp = 0; /* EBP */
     *--sp = 0; /* ESI */
     *--sp = 0; /* EDI */
 
     t->kernel_esp = (unsigned int)sp;
+}
+
+void sched_add_task(unsigned int entry) {
+    sched_add_task_with_pd(entry, paging_create_user_pd());
+}
+
+void sched_exit_current(void) {
+    tasks[current].state = TASK_DEAD;
+    sched_request_yield();
 }
 
 /* sched_tick — chamado pelo isr_timer_stub a cada tick do timer.

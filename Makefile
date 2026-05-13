@@ -23,6 +23,24 @@ ring3.o: arch/x86/ring3.asm
 shell.o: user/shell.asm
 	nasm -f elf32 user/shell.asm -o shell.o
 
+# ── ELF user program (etapa 15) ──────────────────────────────────────────
+# hello_user.asm → hello_user.o → hello_user.elf (ELF executável em 0x08048000)
+#   --strip-all: remove section headers e símbolos → ELF mínimo (~300 bytes)
+# hello_user_bin.o: objcopy converte o ELF binário em objeto linkável com
+#   três símbolos automáticos:
+#     _binary_hello_user_elf_start  (ponteiro para o início do blob)
+#     _binary_hello_user_elf_end    (ponteiro para o fim)
+#     _binary_hello_user_elf_size   (símbolo no endereço = tamanho; use end-start)
+
+hello_user.o: user/hello_user.asm
+	nasm -f elf32 user/hello_user.asm -o hello_user.o
+
+hello_user.elf: hello_user.o
+	$(LD) -m elf_i386 -Ttext=0x08048000 -n --strip-all hello_user.o -o hello_user.elf
+
+hello_user_bin.o: hello_user.elf
+	objcopy -I binary -O elf32-i386 -B i386 hello_user.elf hello_user_bin.o
+
 gdt.o: arch/x86/gdt.c
 	$(CC) $(CFLAGS) -c arch/x86/gdt.c -o gdt.o
 
@@ -44,8 +62,11 @@ sched.o: kernel/sched.c
 vfs.o: kernel/vfs.c
 	$(CC) $(CFLAGS) -c kernel/vfs.c -o vfs.o
 
-kernel.bin: entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o
-	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o -o kernel.bin
+elf.o: kernel/elf.c
+	$(CC) $(CFLAGS) -c kernel/elf.c -o elf.o
+
+kernel.bin: entry.o isr.o ring3.o shell.o hello_user_bin.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o elf.o
+	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o hello_user_bin.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o elf.o -o kernel.bin
 
 os.img: boot.bin kernel.bin
 	cat boot.bin kernel.bin > os.img
@@ -65,8 +86,8 @@ kernel-t.o: kernel/kernel.c
 ktest.o: tests/ktest.c
 	$(CC) $(TEST_CFLAGS) -Itests -c tests/ktest.c -o ktest.o
 
-kernel-test.bin: entry.o isr.o ring3.o shell.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o ktest.o
-	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o ktest.o -o kernel-test.bin
+kernel-test.bin: entry.o isr.o ring3.o shell.o hello_user_bin.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o elf.o ktest.o
+	$(LD) $(LDFLAGS) entry.o isr.o ring3.o shell.o hello_user_bin.o kernel-t.o gdt.o idt.o pmm.o paging.o sched.o vfs.o elf.o ktest.o -o kernel-test.bin
 
 os-test.img: boot.bin kernel-test.bin
 	cat boot.bin kernel-test.bin > os-test.img
@@ -90,5 +111,6 @@ test: os-test.img
 	fi
 
 clean:
-	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o kernel.bin os.img \
+	rm -f boot.bin entry.o isr.o ring3.o shell.o kernel.o gdt.o idt.o pmm.o paging.o sched.o vfs.o elf.o kernel.bin os.img \
+	      hello_user.o hello_user.elf hello_user_bin.o \
 	      kernel-t.o ktest.o kernel-test.bin os-test.img
