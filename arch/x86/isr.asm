@@ -82,10 +82,11 @@ isr_keyboard_stub:
 ;   P+28: EAX  ← num
 ;   P+32: iret frame (EIP3, CS3, EFLAGS3, ESP3, SS3)
 ;
-; Chamamos syscall_dispatch(num, arg1, arg2) em cdecl (right-to-left):
-;   1) push [P+24] = ECX (arg2)   → ESP = P-4
-;   2) push [P+16] = EBX (arg1)   → ESP = P-8  (EBX está em (P-4)+20 = P+16 ✓)
-;   3) push [P+28] = EAX (num)    → ESP = P-12 (EAX está em (P-8)+36 = P+28 ✓)
+; Chamamos syscall_dispatch(num, arg1, arg2, frame) em cdecl (right-to-left):
+;   1) push esp              → frame = P           ESP = P-4
+;   2) push [P-4+28]=[P+24] → arg2  = ECX         ESP = P-8
+;   3) push [P-8+24]=[P+16] → arg1  = EBX         ESP = P-12
+;   4) push [P-12+40]=[P+28]→ num   = EAX         ESP = P-16
 ;
 ; Após o retorno, EAX contém o valor de retorno de syscall_dispatch.
 ; Salvamos EAX no slot da PUSHA frame para que ring3 veja o valor em EAX
@@ -93,12 +94,19 @@ isr_keyboard_stub:
 ;
 isr_syscall_stub:
     pusha
-    push dword [esp + 24]    ; arg2 = ECX  (terceiro parâmetro — cdecl: rightmost first)
-    push dword [esp + 20]    ; arg1 = EBX  (segundo parâmetro — offset +4 após push anterior)
-    push dword [esp + 36]    ; num  = EAX  (primeiro parâmetro — offset +8 após 2 pushes)
+    ; Após PUSHA, ESP = P (topo do frame).
+    ; Passamos 4 argumentos para syscall_dispatch em cdecl (rightmost first):
+    ;   push esp              → frame = P          ([P-4]  ← 4º arg)
+    ;   push [P-4+28]=[P+24] → arg2  = ECX        ([P-8]  ← 3º arg)
+    ;   push [P-8+24]=[P+16] → arg1  = EBX        ([P-12] ← 2º arg)
+    ;   push [P-12+40]=[P+28]→ num   = EAX        ([P-16] ← 1º arg)
+    push esp                     ; frame (4º parâmetro: endereço do frame PUSHA, usado pelo fork)
+    push dword [esp + 28]        ; arg2 = ECX  ([P-4+28]  = [P+24] ✓)
+    push dword [esp + 24]        ; arg1 = EBX  ([P-8+24]  = [P+16] ✓)
+    push dword [esp + 40]        ; num  = EAX  ([P-12+40] = [P+28] ✓)
     call syscall_dispatch
-    add esp, 12              ; limpa os 3 argumentos — ESP volta ao topo do frame PUSHA
-    mov [esp + 28], eax      ; salva retorno no slot EAX do frame antes de qualquer switch
+    add esp, 16                  ; limpa os 4 argumentos — ESP volta ao topo do frame PUSHA
+    mov [esp + 28], eax          ; salva retorno no slot EAX do frame antes de qualquer switch
 
     ; ── sys_yield: troca voluntária de CPU ───────────────────────────
     ; Se yield_pending=1, fazemos o mesmo context switch do isr_timer_stub.

@@ -203,7 +203,48 @@ void isr_keyboard_handler(void) {
  * Convenção: eax=num, ebx=arg1, ecx=arg2
  * Retorno:   eax (visível em ring3 após iret)
  */
-int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
+/* fork_copy_address_space — clona todas as páginas user-space do PD pai.
+ *
+ * Percorre PDEs 4..1023 (>16MB — fora do kernel identity map).
+ * Para cada PTE presente, aloca uma página física nova, copia o conteúdo
+ * (phys == virt por causa do identity map) e mapeia no PD filho.
+ *
+ * Retorna o endereço físico do novo PD, ou 0 se o PMM ficar sem memória.
+ */
+static unsigned int fork_copy_address_space(unsigned int parent_pd) {
+    unsigned int child_pd = paging_create_user_pd();
+    unsigned int *pd = (unsigned int *)parent_pd;
+
+    for (unsigned int pdi = 4; pdi < 1024; pdi++) {
+        if (!(pd[pdi] & PG_PRESENT)) continue;
+
+        unsigned int *pt = (unsigned int *)(pd[pdi] & 0xFFFFF000);
+
+        for (unsigned int pti = 0; pti < 1024; pti++) {
+            if (!(pt[pti] & PG_PRESENT)) continue;
+
+            unsigned int src_phys = pt[pti] & 0xFFFFF000;
+            unsigned int flags    = pt[pti] & 0xFFF;
+            unsigned int virt     = (pdi << 22) | (pti << 12);
+
+            unsigned int dst_phys = (unsigned int)pmm_alloc_page();
+            if (!dst_phys) return 0;
+
+            /* Copia 4096 bytes (identity map: phys == virt para toda página PMM) */
+            unsigned int *src = (unsigned int *)src_phys;
+            unsigned int *dst = (unsigned int *)dst_phys;
+            for (int i = 0; i < 1024; i++)
+                dst[i] = src[i];
+
+            paging_map_user_page(child_pd, virt, dst_phys, flags);
+        }
+    }
+
+    return child_pd;
+}
+
+int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2,
+                     unsigned int frame) {
     if (num == 1) {
         /* sys_write: imprime string null-terminated no VGA */
         vga_print((const char*)arg1, make_color(COLOR_WHITE, COLOR_BLACK));
@@ -291,6 +332,47 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
         if (elf_load((const unsigned char *)e->data, e->size, &pd, &entry) < 0) return -1;
         sched_add_task_with_pd(entry, pd);
         return 0;
+    } else if (num == 13) {
+        /* sys_fork(): clona o processo atual.
+         *
+         * `frame` aponta para o frame PUSHA na kernel stack do pai:
+         *   f[0]=EDI f[1]=ESI f[2]=EBP f[3]=ESP_junk f[4]=EBX
+         *   f[5]=EDX f[6]=ECX f[7]=EAX
+         *   f[8]=EIP3 f[9]=CS3 f[10]=EFLAGS3 f[11]=ESP3 f[12]=SS3
+         *
+         * O filho recebe uma cópia do espaço de endereçamento e começa
+         * no mesmo EIP3, mas com EAX=0 (convenção Unix: fork retorna 0
+         * ao filho e o PID ao pai).
+         */
+        task_t *parent = sched_current_task();
+
+        unsigned int child_pd = fork_copy_address_space(parent->page_dir);
+        if (!child_pd) return -1;
+
+        unsigned int *f = (unsigned int *)frame;
+
+        /* Monta o kernel stack do filho — idêntico ao frame do pai, mas EAX=0 */
+        unsigned int *kstack = (unsigned int *)pmm_alloc_page();
+        unsigned int kstack_top = (unsigned int)kstack + 4096;
+
+        unsigned int *sp = (unsigned int *)kstack_top;
+        *--sp = f[12];   /* SS3     */
+        *--sp = f[11];   /* ESP3    */
+        *--sp = f[10];   /* EFLAGS3 */
+        *--sp = f[9];    /* CS3     */
+        *--sp = f[8];    /* EIP3    */
+        *--sp = 0;       /* EAX = 0 (filho recebe 0) */
+        *--sp = f[6];    /* ECX */
+        *--sp = f[5];    /* EDX */
+        *--sp = f[4];    /* EBX */
+        *--sp = 0;       /* ESP_junk (popa pula) */
+        *--sp = f[2];    /* EBP */
+        *--sp = f[1];    /* ESI */
+        *--sp = f[0];    /* EDI */
+
+        int child_id = sched_add_fork_task(child_pd, (unsigned int)sp,
+                                           kstack_top, parent->heap_end);
+        return child_id;   /* pai recebe PID do filho */
     } else if (num == 12) {
         /* sys_brk(new_end): expande o heap da task atual até new_end.
          *

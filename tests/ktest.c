@@ -21,7 +21,8 @@
 
 /* Símbolos do kernel.c — não estão em vfs.h/sched.h porque são privados
  * ao caminho de exceção/interrupção, mas testes precisam chamar direto. */
-extern int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2);
+extern int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2,
+                            unsigned int frame);
 extern int yield_pending;
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -347,31 +348,31 @@ static void suite_syscall(void) {
     if (sched_task_count() == 0) sched_add_task(0x1000);
 
     TEST("syscall desconhecida retorna -1")
-        KTEST_ASSERT_EQ(syscall_dispatch(99, 0, 0), (unsigned int)-1,
+        KTEST_ASSERT_EQ(syscall_dispatch(99, 0, 0, 0), (unsigned int)-1,
                         "unknown deveria retornar -1");
     END
 
     TEST("sys_create(7) + sys_open(6) — mesmo arquivo, mesmo fd")
-        int fd_c = syscall_dispatch(7, (unsigned int)"sysc1", 0);
+        int fd_c = syscall_dispatch(7, (unsigned int)"sysc1", 0, 0);
         KTEST_ASSERT(fd_c >= 0, "sys_create retornou negativo");
-        int fd_o = syscall_dispatch(6, (unsigned int)"sysc1", 0);
+        int fd_o = syscall_dispatch(6, (unsigned int)"sysc1", 0, 0);
         KTEST_ASSERT_EQ(fd_o, fd_c, "open devolveu fd diferente do create");
     END
 
     TEST("sys_fwrite(8) + sys_fread(9) — round-trip")
-        int fd = syscall_dispatch(7, (unsigned int)"sysc2", 0);
-        int n  = syscall_dispatch(8, (unsigned int)fd, (unsigned int)"hi!");
+        int fd = syscall_dispatch(7, (unsigned int)"sysc2", 0, 0);
+        int n  = syscall_dispatch(8, (unsigned int)fd, (unsigned int)"hi!", 0);
         KTEST_ASSERT_EQ(n, 3, "fwrite retornou bytes errados");
 
         char buf[16];
-        int r = syscall_dispatch(9, (unsigned int)fd, (unsigned int)buf);
+        int r = syscall_dispatch(9, (unsigned int)fd, (unsigned int)buf, 0);
         KTEST_ASSERT_EQ(r, 3, "fread retornou bytes errados");
         KTEST_ASSERT(buf[0]=='h' && buf[1]=='i' && buf[2]=='!', "dados corrompidos");
     END
 
     TEST("sys_yield(4) seta yield_pending")
         yield_pending = 0;
-        int r = syscall_dispatch(4, 0, 0);
+        int r = syscall_dispatch(4, 0, 0, 0);
         KTEST_ASSERT_EQ(r, 0, "sys_yield deveria retornar 0");
         KTEST_ASSERT_EQ(yield_pending, 1, "yield_pending nao mudou");
         yield_pending = 0;
@@ -380,7 +381,7 @@ static void suite_syscall(void) {
     TEST("sys_sleep(5) marca task atual como SLEEPING")
         task_t *t = sched_get_task(0);
         task_state_t prev = t->state;
-        int r = syscall_dispatch(5, 12, 0);
+        int r = syscall_dispatch(5, 12, 0, 0);
         KTEST_ASSERT_EQ(r, 0, "sys_sleep deveria retornar 0");
         KTEST_ASSERT_EQ(t->state, TASK_SLEEPING, "task nao foi pra SLEEPING");
         KTEST_ASSERT_EQ(t->sleep_ticks, 12, "sleep_ticks errado");

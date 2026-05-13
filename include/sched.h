@@ -1,7 +1,7 @@
 #pragma once
 
 /* Máximo de tasks simultâneas */
-#define MAX_TASKS 4
+#define MAX_TASKS 8
 
 typedef enum { TASK_READY = 0, TASK_RUNNING, TASK_SLEEPING, TASK_DEAD } task_state_t;
 
@@ -57,3 +57,8 @@ void         sched_sleep(unsigned int ticks); /* dorme N ticks e cede a CPU */
 int      sched_task_count(void);
 task_t  *sched_get_task(int i);      /* retorna 0 se i fora de range */
 task_t  *sched_current_task(void);   /* retorna ponteiro para a task em execução */
+
+/* Cria uma task cujo kernel stack já foi montado pelo chamador (fork).
+ * Retorna o id da nova task, ou -1 se MAX_TASKS foi atingido. */
+int sched_add_fork_task(unsigned int pd, unsigned int kernel_esp,
+                        unsigned int kernel_stack_top, unsigned int heap_end);

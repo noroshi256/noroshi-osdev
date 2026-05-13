@@ -49,6 +49,21 @@ task_t *sched_current_task(void) {
     return &tasks[current];
 }
 
+int sched_add_fork_task(unsigned int pd, unsigned int kernel_esp,
+                        unsigned int kernel_stack_top, unsigned int heap_end) {
+    if (task_count >= MAX_TASKS) return -1;
+    task_t *t       = &tasks[task_count];
+    t->id           = task_count;
+    t->state        = TASK_READY;
+    t->page_dir     = pd;
+    t->kernel_esp   = kernel_esp;
+    t->kernel_stack_top = kernel_stack_top;
+    t->heap_end     = heap_end;
+    t->sleep_ticks  = 0;
+    task_count++;
+    return t->id;
+}
+
 /* sched_add_task_with_pd — núcleo da criação de task.
  *
  * Recebe um PD já construído (pode ter segmentos ELF mapeados) e monta
@@ -71,6 +86,7 @@ task_t *sched_current_task(void) {
  *   [kernel_esp + 48]  SS3  = 0x23 (ring3 data segment)
  */
 void sched_add_task_with_pd(unsigned int entry, unsigned int pd) {
+    if (task_count >= MAX_TASKS) return;
     task_t *t = &tasks[task_count];
     t->id    = task_count++;
     t->state = TASK_READY;
