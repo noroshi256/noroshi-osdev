@@ -45,6 +45,10 @@ task_t *sched_get_task(int i) {
     return &tasks[i];
 }
 
+task_t *sched_current_task(void) {
+    return &tasks[current];
+}
+
 /* sched_add_task_with_pd — núcleo da criação de task.
  *
  * Recebe um PD já construído (pode ter segmentos ELF mapeados) e monta
@@ -100,6 +104,7 @@ void sched_add_task_with_pd(unsigned int entry, unsigned int pd) {
     *--sp = 0; /* EDI */
 
     t->kernel_esp = (unsigned int)sp;
+    t->heap_end   = HEAP_BASE;
 }
 
 void sched_add_task(unsigned int entry) {

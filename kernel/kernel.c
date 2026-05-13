@@ -282,14 +282,7 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
             vga_print_ln("  (ramdisk vazio)", make_color(COLOR_GRAY, COLOR_BLACK));
         return 0;
     } else if (num == 11) {
-        /* sys_exec(name): carrega ELF do ramdisk e cria uma nova task ring3.
-         *
-         * Fluxo:
-         *   1. Abre o arquivo pelo nome no ramdisk
-         *   2. Passa os bytes brutos para elf_load() — que valida o ELF,
-         *      aloca páginas físicas, copia os segmentos e constrói o PD
-         *   3. Cria a task com o PD pronto e o entry point do ELF
-         */
+        /* sys_exec(name): carrega ELF do ramdisk e cria uma nova task ring3. */
         int fd = vfs_open((const char *)arg1);
         if (fd < 0) return -1;
         ramdisk_entry_t *e = vfs_get(fd);
@@ -298,6 +291,34 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2) {
         if (elf_load((const unsigned char *)e->data, e->size, &pd, &entry) < 0) return -1;
         sched_add_task_with_pd(entry, pd);
         return 0;
+    } else if (num == 12) {
+        /* sys_brk(new_end): expande o heap da task atual até new_end.
+         *
+         * Se new_end == 0: devolve o heap_end atual (consulta o break).
+         * Se new_end <= heap_end atual: retorna heap_end sem fazer nada.
+         * Se new_end > heap_end: mapeia as páginas faltantes e atualiza heap_end.
+         *
+         * Retorna o novo heap_end, ou -1 se o PMM ficar sem páginas.
+         */
+        task_t *t = sched_current_task();
+        if (arg1 == 0)
+            return (int)t->heap_end;
+
+        if (arg1 <= t->heap_end)
+            return (int)t->heap_end;
+
+        /* Alinha o início do mapeamento para cima (próxima página não mapeada) */
+        unsigned int map_from = (t->heap_end + 0xFFF) & ~0xFFFu;
+        unsigned int map_to   = (arg1        + 0xFFF) & ~0xFFFu;
+
+        for (unsigned int page = map_from; page < map_to; page += 4096) {
+            unsigned int phys = (unsigned int)pmm_alloc_page();
+            if (!phys) return -1;
+            paging_map_user_page(t->page_dir, page, phys, PG_WRITE | PG_USER);
+        }
+
+        t->heap_end = arg1;
+        return (int)arg1;
     }
     return -1;
 }

@@ -22,7 +22,11 @@ typedef struct {
     task_state_t state;
     int id;
     unsigned int sleep_ticks;     /* decrementado a cada IRQ0; 0 = acordada */
+    unsigned int heap_end;        /* topo atual do heap user-space (cresce com sys_brk) */
 } task_t;
+
+/* Base do heap user-space — acima dos segmentos ELF (0x08048000) e abaixo da stack */
+#define HEAP_BASE 0x10000000u
 
 /* Endereço virtual do topo do user stack — definido fora da identity-map,
  * cada task vê o mesmo virt apontando pra páginas físicas privadas. */
@@ -51,4 +55,5 @@ void         sched_sleep(unsigned int ticks); /* dorme N ticks e cede a CPU */
 
 /* Accessors para testes — devolvem só leitura do estado interno. */
 int      sched_task_count(void);
-task_t  *sched_get_task(int i);   /* retorna 0 se i fora de range */
+task_t  *sched_get_task(int i);      /* retorna 0 se i fora de range */
+task_t  *sched_current_task(void);   /* retorna ponteiro para a task em execução */
