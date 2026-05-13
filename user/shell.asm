@@ -322,9 +322,6 @@ shell_main:
 ;   HLT é instrução privilegiada (ring0). Ring3 causaria #GP.
 ;   sys_sleep dorme 18 ticks (~1s) e cede a CPU sem spin — muito mais eficiente.
 idle_task:
-    mov eax, 1
-    mov ebx, msg_idle
-    int 0x80
 .loop:
     mov eax, 5     ; sys_sleep(18): dorme ~1 segundo (18 ticks do PIT)
     mov ebx, 18

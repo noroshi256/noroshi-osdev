@@ -41,6 +41,17 @@ static volatile unsigned short* vga = (unsigned short*)VGA_ADDRESS;
 static int cursor_col = 0;
 static int cursor_row = 0;
 
+/* Sincroniza o cursor piscante de hardware com o cursor de software.
+ * O CRT controller (porta 0x3D4/0x3D5) controla onde o cursor visível
+ * aparece na tela — sem isso, ele fica onde o BIOS o deixou. */
+static void vga_update_hw_cursor(void) {
+    unsigned short pos = (unsigned short)(cursor_row * VGA_COLS + cursor_col);
+    outb(0x3D4, 0x0F);
+    outb(0x3D5, (unsigned char)(pos & 0xFF));
+    outb(0x3D4, 0x0E);
+    outb(0x3D5, (unsigned char)(pos >> 8));
+}
+
 void vga_clear(void) {
     unsigned char color = make_color(COLOR_GRAY, COLOR_BLACK);
     unsigned short blank = (' ') | (color << 8);
@@ -48,6 +59,7 @@ void vga_clear(void) {
         vga[i] = blank;
     cursor_col = 0;
     cursor_row = 0;
+    vga_update_hw_cursor();
 }
 
 void vga_scroll(void) {
@@ -68,6 +80,7 @@ void vga_putchar(char c, unsigned char color) {
         cursor_col = 0;
         cursor_row++;
         if (cursor_row >= VGA_ROWS) vga_scroll();
+        vga_update_hw_cursor();
         return;
     }
     vga[cursor_row * VGA_COLS + cursor_col] = (unsigned short)c | ((unsigned short)color << 8);
@@ -77,6 +90,7 @@ void vga_putchar(char c, unsigned char color) {
         cursor_row++;
     }
     if (cursor_row >= VGA_ROWS) vga_scroll();
+    vga_update_hw_cursor();
 }
 
 void vga_print(const char* str, unsigned char color) {
@@ -178,21 +192,8 @@ void isr_keyboard_handler(void) {
 
     if (scancode < sizeof(scancode_map)) {
         char c = scancode_map[scancode];
-        if (c == 8) {
-            /* Backspace: apaga visualmente E enfileira no buffer */
-            if (cursor_col > 0) {
-                cursor_col--;
-            } else if (cursor_row > 0) {
-                cursor_row--;
-                cursor_col = VGA_COLS - 1;
-            }
-            unsigned char color = make_color(COLOR_GRAY, COLOR_BLACK);
-            vga[cursor_row * VGA_COLS + cursor_col] = ' ' | ((unsigned short)color << 8);
-            kbuf_push(8);
-        } else if (c != 0) {
-            vga_putchar(c, make_color(COLOR_WHITE, COLOR_BLACK));
-            kbuf_push(c);   /* echo já feito acima; buffer guarda para sys_read */
-        }
+        if (c != 0)
+            kbuf_push((unsigned char)c);
     }
 
     pic_eoi();
@@ -309,10 +310,22 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2,
             while (!kbuf_pop(&c)) {}   /* spin até chegar um byte no buffer */
 
             if (c == '\n') break;      /* Enter: fim da linha */
-            if (c == 8) {             /* Backspace: desfaz último char no buffer lógico */
-                if (n > 0) n--;
+            if (c == 8) {
+                if (n > 0) {
+                    n--;
+                    if (cursor_col > 0) {
+                        cursor_col--;
+                    } else if (cursor_row > 0) {
+                        cursor_row--;
+                        cursor_col = VGA_COLS - 1;
+                    }
+                    unsigned char bscolor = make_color(COLOR_GRAY, COLOR_BLACK);
+                    vga[cursor_row * VGA_COLS + cursor_col] = ' ' | ((unsigned short)bscolor << 8);
+                    vga_update_hw_cursor();
+                }
             } else {
                 buf[n++] = c;
+                vga_putchar(c, make_color(COLOR_WHITE, COLOR_BLACK));
             }
         }
         buf[n] = '\0';
