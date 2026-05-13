@@ -23,6 +23,7 @@
 ; O linker vai resolver os endereços na hora de juntar os .o
 [extern isr_timer_handler]
 [extern isr_keyboard_handler]
+[extern isr_pagefault_handler]
 [extern syscall_dispatch]
 [extern sched_tick]
 [extern yield_pending]
@@ -30,6 +31,7 @@
 global isr_timer_stub
 global isr_keyboard_stub
 global isr_syscall_stub
+global isr_pagefault_stub
 
 ; ── Timer (IRQ0 → INT 0x20) ──────────────────────────────────────────
 ; Chamado ~18 vezes por segundo (PIT padrão). A cada tick fazemos o
@@ -122,3 +124,66 @@ isr_syscall_stub:
 .no_yield:
     popa
     iret                     ; retorna para ring3 — CPU restaura SS3:ESP3
+
+; ── Page Fault (INT 0x0E / #PF) ─────────────────────────────────────
+;
+; Diferença crucial em relação a outros stubs: a CPU empurra um ERROR CODE
+; antes do frame normal (EIP, CS, EFLAGS, ESP3, SS3). Stack na entrada:
+;
+;   [ESP+ 0]  error_code  ← empurrado pela CPU automaticamente
+;   [ESP+ 4]  EIP3        ← endereço da instrução que falhou (não a próxima!)
+;   [ESP+ 8]  CS3
+;   [ESP+12]  EFLAGS3
+;   [ESP+16]  ESP3
+;   [ESP+20]  SS3
+;
+; Após PUSHA (ESP = P), error_code fica em [P+32].
+;
+; DOIS CAMINHOS após o handler retornar:
+;
+;   Sem yield (demand paging resolveu): popa → add esp,4 (pula error_code) → iret
+;
+;   Com yield (task morreu): precisamos normalizar o frame removendo o
+;   error_code antes de chamar sched_tick, senão o frame salvo teria 4 bytes
+;   extras e o próximo popa+iret ficaria desalinhado.
+;   Para isso, deslocamos os 5 words do iret frame 4 bytes pra baixo
+;   (sobrescrevendo o slot do error_code) e então chamamos sched_tick
+;   como faz o timer_stub.
+;
+isr_pagefault_stub:
+    pusha                         ; ESP = P
+    mov eax, cr2                  ; CR2 = endereço virtual que causou o fault
+    push eax                      ; arg2: fault_addr,  ESP = P-4
+    push dword [esp + 36]         ; arg1: error_code = [P-4+36] = [P+32], ESP = P-8
+    call isr_pagefault_handler
+    add esp, 8                    ; ESP = P
+
+    cmp dword [yield_pending], 0
+    jne .do_yield_pf
+
+    ; Caminho 1: handler resolveu (demand paging) — retoma instrução que falhou
+    popa
+    add esp, 4                    ; descarta error_code
+    iret
+
+.do_yield_pf:
+    ; Caminho 2: task morreu — normaliza o frame removendo error_code
+    ; Desloca iret frame [P+36..P+52] → [P+32..P+48] (4 bytes pra baixo)
+    mov dword [yield_pending], 0
+    mov eax, [esp + 36]   ; EIP3    → sobrescreve slot de error_code
+    mov [esp + 32], eax
+    mov eax, [esp + 40]   ; CS3
+    mov [esp + 36], eax
+    mov eax, [esp + 44]   ; EFLAGS3
+    mov [esp + 40], eax
+    mov eax, [esp + 48]   ; ESP3
+    mov [esp + 44], eax
+    mov eax, [esp + 52]   ; SS3
+    mov [esp + 48], eax
+    ; Frame em P agora = PUSHA(32B) + iret(20B) — idêntico ao do timer_stub
+    push esp
+    call sched_tick
+    add esp, 4
+    mov esp, eax
+    popa
+    iret

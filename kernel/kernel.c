@@ -243,6 +243,43 @@ static unsigned int fork_copy_address_space(unsigned int parent_pd) {
     return child_pd;
 }
 
+/* isr_pagefault_handler — chamado pelo isr_pagefault_stub (INT 0x0E).
+ *
+ * error_code bits:
+ *   bit 0 (P): 0 = página não presente, 1 = violação de proteção
+ *   bit 1 (W): 0 = leitura, 1 = escrita
+ *   bit 2 (U): 0 = supervisor, 1 = user mode
+ *
+ * Dois casos tratados:
+ *   1. Demand paging: fault dentro do heap da task (HEAP_BASE ≤ addr < heap_end)
+ *      e P=0 (página não presente) → aloca e mapeia a página, retoma.
+ *   2. Qualquer outra coisa → imprime diagnóstico e mata a task (sched_exit_current).
+ */
+void isr_pagefault_handler(unsigned int error_code, unsigned int fault_addr) {
+    task_t *t = sched_current_task();
+    unsigned char col = make_color(COLOR_RED, COLOR_BLACK);
+
+    /* Demand paging: heap não presente */
+    if (!(error_code & 1) &&
+        fault_addr >= HEAP_BASE && fault_addr < t->heap_end) {
+        unsigned int page_virt = fault_addr & ~0xFFFu;
+        unsigned int phys = (unsigned int)pmm_alloc_page();
+        if (phys) {
+            paging_map_user_page(t->page_dir, page_virt, phys, PG_WRITE | PG_USER);
+            return;   /* retoma instrução que falhou */
+        }
+    }
+
+    /* Fault irrecuperável: imprime e mata a task */
+    vga_print_ln("[#PF] Page fault!", col);
+    vga_print("  addr=", col);
+    vga_print_hex(fault_addr, make_color(COLOR_WHITE, COLOR_BLACK));
+    vga_print("  err=", col);
+    vga_print_hex(error_code, make_color(COLOR_WHITE, COLOR_BLACK));
+    vga_print_ln("  → task encerrada", col);
+    sched_exit_current();
+}
+
 int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2,
                      unsigned int frame) {
     if (num == 1) {
@@ -374,31 +411,22 @@ int syscall_dispatch(unsigned int num, unsigned int arg1, unsigned int arg2,
                                            kstack_top, parent->heap_end);
         return child_id;   /* pai recebe PID do filho */
     } else if (num == 12) {
-        /* sys_brk(new_end): expande o heap da task atual até new_end.
+        /* sys_brk(new_end): avança o break do heap — alocação lazy.
          *
-         * Se new_end == 0: devolve o heap_end atual (consulta o break).
-         * Se new_end <= heap_end atual: retorna heap_end sem fazer nada.
-         * Se new_end > heap_end: mapeia as páginas faltantes e atualiza heap_end.
+         * Não mapeia páginas aqui. O page fault handler aloca cada página
+         * na primeira vez que o processo acessa o endereço (demand paging).
          *
-         * Retorna o novo heap_end, ou -1 se o PMM ficar sem páginas.
+         * Se new_end == 0: devolve heap_end atual (consulta o break).
+         * Se new_end <= heap_end: retorna heap_end sem fazer nada.
+         * Se new_end > USER_STACK_TOP - 4096: rejeita (evita colidir com a stack).
          */
         task_t *t = sched_current_task();
         if (arg1 == 0)
             return (int)t->heap_end;
-
         if (arg1 <= t->heap_end)
             return (int)t->heap_end;
-
-        /* Alinha o início do mapeamento para cima (próxima página não mapeada) */
-        unsigned int map_from = (t->heap_end + 0xFFF) & ~0xFFFu;
-        unsigned int map_to   = (arg1        + 0xFFF) & ~0xFFFu;
-
-        for (unsigned int page = map_from; page < map_to; page += 4096) {
-            unsigned int phys = (unsigned int)pmm_alloc_page();
-            if (!phys) return -1;
-            paging_map_user_page(t->page_dir, page, phys, PG_WRITE | PG_USER);
-        }
-
+        if (arg1 >= USER_STACK_TOP - 4096)
+            return -1;
         t->heap_end = arg1;
         return (int)arg1;
     }

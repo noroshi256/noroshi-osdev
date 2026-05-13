@@ -58,6 +58,7 @@ static struct idt_ptr   idtr;
 extern void isr_timer_stub(void);
 extern void isr_keyboard_stub(void);
 extern void isr_syscall_stub(void);
+extern void isr_pagefault_stub(void);
 
 #include "io.h"
 
@@ -143,6 +144,7 @@ void idt_init(void) {
      *    IRQ0 → INT 0x20 → timer
      *    IRQ1 → INT 0x21 → teclado
      */
+    idt_set_gate(0x0E, (unsigned int)isr_pagefault_stub, INT_GATE);
     idt_set_gate(0x20, (unsigned int)isr_timer_stub,    INT_GATE);
     idt_set_gate(0x21, (unsigned int)isr_keyboard_stub, INT_GATE);
     /* INT 0x80: DPL=3 para que ring3 possa disparar sem #GP */
